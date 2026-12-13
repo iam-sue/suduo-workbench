@@ -222,9 +222,9 @@ export class MessageService {
     const threadBinding = binding;
     /**
      * 开回合。queuedEarlier：在本机队列里等过——轮到时按会话现在的样子开（排队期间改了权限 / 模型、被删除或归档都要算数），
-     * 回合前存档也在这时补一次。
+     * 回合前存档也在这时补一次。joinRunning：会话里有回合在跑时直接交给运行时的这一条，可以并进那一轮（见 StartTurnInput.mayJoinRunningTurn）。
      */
-    const startNow = async (ticket: TurnTicket | null, queuedEarlier = false): Promise<SendMessageAccepted> => {
+    const startNow = async (ticket: TurnTicket | null, queuedEarlier = false, joinRunning = false): Promise<SendMessageAccepted> => {
       let current = session;
       if (queuedEarlier) {
         const fresh = this.sessions.getById(sessionId);
@@ -266,6 +266,7 @@ export class MessageService {
           // （null = 跟随默认，粘性覆盖的回退由 runtime 负责）。Codex 以外的「跟随默认」已按 SuDuo 里的默认解析过。
           model: chosen.model,
           reasoningEffort: chosen.effort,
+          ...(joinRunning ? { mayJoinRunningTurn: true } : {}),
         });
       } catch (error) {
         ticket?.release();
@@ -306,7 +307,8 @@ export class MessageService {
       !scheduler.sessionPending(sessionId) &&
       scheduler.runningSource(sessionId) !== "room";
     if (scheduler === null || canSteer) {
-      return startNow(null);
+      // 没有调度器时（测试装配）看不出会话在不在跑，只按这条消息自己的条件算。
+      return startNow(null, false, canSteer || (scheduler === null && options.separateTurn !== true && source === "user"));
     }
     const ticket = scheduler.request({
       sessionId,

@@ -761,7 +761,13 @@ export function SessionRuntime(props: {
     if (isLocaleRebuilding()) {
       return afterLocaleRebuild(() => setDispatchRetry((count) => count + 1));
     }
-    const next = beginDispatch(queue, projection.lastSeq);
+    // 先按当前投影对一次账再决定：回合刚以失败 / 中断收口时，对账会把队列暂停；这里拿到的 queue 还是对账之前的，
+    // 不先对账就会抢在暂停之前把下一条发出去（对账那个 effect 的更新会被下面的 setQueue 盖掉）。
+    const fresh = reconcileQueue(queue, projection, Date.now());
+    if (!canDispatch(fresh, projection)) {
+      return;
+    }
+    const next = beginDispatch(fresh, projection.lastSeq);
     if (next.inflight === null) {
       return;
     }
@@ -2157,6 +2163,7 @@ export function SessionRuntime(props: {
             skillPath={skillPath}
             usage={emptyMemberInfo === null ? projection.usage : null}
             lastUserText={lastUserText}
+            joinsRunningTurn={session?.agent?.capabilities.includes("active_turn_guidance") !== false}
             referencesSessions={referencesSessions}
             {...(props.sessionSharesEnabled === true && remoteProjectId !== null
               ? { roomReferences: { remoteProjectId, requirementId: contextRequirement?.remoteRequirementId ?? null } }
@@ -2201,14 +2208,17 @@ export function SessionRuntime(props: {
                     status: queue.status,
                     pausedReason: queue.pausedReason,
                     onEnqueue: (draft) =>
-                      setQueue((current) =>
-                        enqueueItem(current, {
+                      setQueue((current) => {
+                        const next = enqueueItem(current, {
                           id: crypto.randomUUID(),
                           text: draft.text,
                           ...(draft.skill === undefined ? {} : { skill: draft.skill }),
                           attachmentIds: draft.attachmentIds,
                           ...(draft.attachments === undefined ? {} : { attachments: draft.attachments }),
-                        })),
+                        });
+                        // 你点的停止还没生效时排进来的：和点停止之前排的一样留着等你决定（点停止那一刻队列是空的，没有进入暂停）。
+                        return stopping === null ? next : pauseQueue(next, "user_stop");
+                      }),
                     onRemove: (id) => setQueue((current) => removeQueueItem(current, id)),
                     onUpdate: (id, text) => setQueue((current) => updateQueueItem(current, id, text)),
                     onTake: (id) => {

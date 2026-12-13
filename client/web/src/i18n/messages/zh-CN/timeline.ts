@@ -146,6 +146,11 @@ export const timeline = {
         text: "模型服务响应超时，请稍后重试。",
         brief: "模型服务响应超时，请稍后重试",
       },
+      /** Agent 收下了消息却没有执行（Claude Code 取消了它，或空闲下来也没处理）；不自动重发。 */
+      notRun: {
+        text: "Agent 没有执行这条消息。还需要的话，重新发一次。",
+        brief: "Agent 没有执行这条消息",
+      },
     },
     /** Agent 报所选模型不存在或无权使用（Claude 的 model_not_found，A4）；时间线另给「换一个模型」。 */
     modelUnavailable: "所选模型不可用：可能不存在，或当前账号无权使用。换一个模型后重新发送。",

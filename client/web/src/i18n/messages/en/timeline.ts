@@ -137,6 +137,10 @@ export const timeline = {
         text: "The model service timed out. Try again later.",
         brief: "The model service timed out",
       },
+      notRun: {
+        text: "The agent didn't run this message. Send it again if it's still needed.",
+        brief: "The agent didn't run this message",
+      },
     },
     modelUnavailable: "The selected model isn't available: it may not exist, or this account can't use it. Choose another model and send again.",
     unknown: "This turn failed for an unknown reason.",

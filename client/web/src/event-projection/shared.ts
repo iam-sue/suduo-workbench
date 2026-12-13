@@ -190,6 +190,8 @@ export function turnErrorNeedsAccess(error: Record<string, JsonValue>, raw: stri
 
 /** 按 HTTP 状态与错误文字（各家 Agent 给的英文）认出失败原因；认不出返回 null。 */
 function turnErrorKind(text: string): keyof Messages["timeline"]["error"]["turn"] | null {
+  // Claude 运行时的两句（claude-runtime.ts 的 UNHANDLED_MESSAGE、DROPPED_MESSAGE）：消息交给了 Claude，它没有执行。
+  if (/it wasn't run; send it again/i.test(text)) return "notRun";
   if (/429|too many requests/i.test(text)) return "rateLimited";
   // Claude Code 等 Agent 自己的登录类报错（「Not logged in · Please run /login」、OAuth 令牌过期等），先于 401 判断。
   // 不收「Invalid API key」：Codex 经网关报 401 时也会这么说，那时该指向模型服务。

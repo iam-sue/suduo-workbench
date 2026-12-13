@@ -9,8 +9,10 @@ export const workbench = {
     placeholder: {
       default: "Describe the work for the agent. Type / for a Skill, @ to reference a session or file",
       withSkill: (skill: string) => `${skill} selected. Add details, then send…`,
-      running: "The agent is working: Enter adds to this turn, Tab queues for later",
-      runningTouch: "The agent is working: tap Send to add to this turn, or Queue for later",
+      running: "The agent is working: Enter hands it over now (it joins this turn if there's time), Tab queues for later",
+      runningTouch: "The agent is working: tap Send to hand it over now (it joins this turn if there's time), or Queue for later",
+      runningAfter: "The agent is working: Enter sends it to run after this turn, Tab queues it (still editable)",
+      runningAfterTouch: "The agent is working: tap Send to run it after this turn, or Queue to keep it editable",
     },
     imagesOnly: "Only common files and images can be attached; executables aren't supported.",
     maybeSent: "This message was being sent when the language changed and may already have gone through. Check the conversation before sending it again.",

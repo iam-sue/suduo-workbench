@@ -286,6 +286,22 @@ describe("projectEvents · 归属三态（PR2）", () => {
     ]);
   });
 
+  it("Agent 自己接着干的回合（trigger = agent）不是哪条消息开的：落进去的消息哪怕是第一条也算已并入当前工作", () => {
+    seqCounter = 0;
+    const projection = projectEvents([
+      mkEvent("turn.started", { turn: { id: "T", status: "inProgress", trigger: "agent" } }, "T"),
+      userSubmitted("c1"),
+      userItem("item.completed", "c1", "T"),
+      mkEvent("turn.started", { turn: { id: "U", status: "inProgress" } }, "U"),
+      userSubmitted("c2"),
+      userItem("item.completed", "c2", "U"),
+    ]);
+    expect(projection.messages.filter((message) => message.role === "user").map((message) => [message.clientTurnId, message.turnId, message.attribution])).toEqual([
+      ["c1", "T", "merged"],
+      ["c2", "U", "new-turn"],
+    ]);
+  });
+
   it("Codex 反例 submitted(A) < submitted(B) < started(X)：A=新一轮 / B=并入（不看本机入账先后）", () => {
     seqCounter = 0;
     const projection = projectEvents([

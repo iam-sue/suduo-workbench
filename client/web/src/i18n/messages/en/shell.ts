@@ -123,7 +123,7 @@ export const shell = {
       },
       composer: {
         title: "Session composer",
-        send: "Send (while running, joins the current turn)",
+        send: "Send (goes out right away, even while running)",
         newLine: "New line",
         queue: "While running: queue after this turn",
         recall: "Recall the previous message when the box is empty",

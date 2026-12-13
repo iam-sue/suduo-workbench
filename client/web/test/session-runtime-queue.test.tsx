@@ -211,6 +211,48 @@ describe("SessionRuntime 队列出队节拍（PR5）", () => {
     expect(node.querySelectorAll("[data-testid='queue-item']")).toHaveLength(1);
   });
 
+  it("点停止时排队是空的：不挂「已暂停」；停下来之前才排进来的那条，回合停掉后不自动发出", async () => {
+    // 上一条用例留在 sessionStorage 里的排队状态不带进来。
+    window.sessionStorage.clear();
+    apiMocks.interrupt.mockReturnValue(new Promise(() => undefined));
+    const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
+    await settle();
+    const stream = MockEventSource.instances.find((instance) => instance.url.includes("/events?after="));
+    if (stream === undefined) throw new Error("events stream not opened");
+    await act(async () => stream.emit("stream.live", {}));
+
+    await act(async () => q(node, "interrupt-turn")?.click());
+    expect(apiMocks.interrupt).toHaveBeenCalledWith("s1", { turnId: "T1" });
+    // 没有东西可拦：不出现空的「已暂停 · 你点了停止」
+    expect(q(node, "queue-paused")).toBeNull();
+    expect(q(node, "queue-panel")).toBeNull();
+
+    await enqueue(node, "停了之后再说");
+    await act(async () => stream.emit("turn.interrupted", envelope(5, "turn.interrupted", "T1")));
+    await settle();
+    expect(apiMocks.sendMessage).not.toHaveBeenCalled();
+    expect(q(node, "queue-paused")?.getAttribute("data-reason")).toBe("user_stop");
+    expect(node.querySelectorAll("[data-testid='queue-item']")).toHaveLength(1);
+  });
+
+  it("排着一条时回合自己失败了：队列暂停，不自动发出下一条", async () => {
+    // 上一条用例留在 sessionStorage 里的排队状态不带进来。
+    window.sessionStorage.clear();
+    const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
+    await settle();
+    const stream = MockEventSource.instances.find((instance) => instance.url.includes("/events?after="));
+    if (stream === undefined) throw new Error("events stream not opened");
+    await act(async () => stream.emit("stream.live", {}));
+    await enqueue(node, "下一件事");
+    expect(q(node, "queue-panel")?.getAttribute("data-status")).toBe("waiting");
+
+    await act(async () => stream.emit("turn.completed", envelope(5, "turn.completed", "T1", { turn: { id: "T1", status: "failed", error: { message: "boom" } } })));
+    await settle();
+    expect(apiMocks.sendMessage).not.toHaveBeenCalled();
+    expect(q(node, "queue-paused")?.getAttribute("data-reason")).toBe("turn_failed");
+    expect(node.querySelectorAll("[data-testid='queue-item']")).toHaveLength(1);
+  });
+
   it("skill-only 项刷新重建后恢复出队：skills 列表为空也带着入队时的 skill 发出，不发空内容", async () => {
     apiMocks.listSkills.mockResolvedValue({ items: [] });
     apiMocks.sendMessage.mockResolvedValue({ sessionId: "s1", messageEventSeq: 6, threadRef: {}, turnRef: { threadId: "t1", turnId: "ghost" }, acceptedAt: 1, clientTurnId: "c1" });

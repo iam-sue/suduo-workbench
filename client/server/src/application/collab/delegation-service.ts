@@ -80,7 +80,10 @@ export interface DelegationDependencies {
   };
   /** 发消息时的关联键（与消息服务同一算法）：委派发出前先记下，认得出子会话里哪些事件是自己的。 */
   clientTurnId(sessionId: string, idempotencyKey: string): string;
-  /** 这个会话的运行时会把回合进行中再发的消息并入那一轮（Codex），而不是排在会话内（Claude、ACP）。 */
+  /**
+   * 这个会话的运行时会把回合进行中再发的消息并入那一轮、而且可能不留归属证据（Codex）。Claude Code 并入时一定有证据、
+   * 接成下一轮时有自己的终态，ACP 排在会话内，都不算。
+   */
   mergesIntoRunningTurn(sessionId: string): boolean;
   interrupt(sessionId: string, turnId: string): Promise<unknown>;
   scheduler: {

@@ -1165,7 +1165,8 @@ export function createSuDuoApplication(
     broker,
     messages: messageService,
     clientTurnId: stableClientTurnId,
-    // Codex 把回合进行中再发的消息并入那一轮；Claude、ACP 排在会话内。
+    // Codex 把回合进行中再发的消息并入那一轮，那一轮被停掉时可能不留归属证据（委派据此兜底）。
+    // Claude Code 并入时一定有证据、接成下一轮时有自己的终态，ACP 排在会话内：都不需要这个兜底。
     mergesIntoRunningTurn: (sessionId) => sessions.getById(sessionId)?.agentId === "codex",
     interrupt: (sessionId, turnId) => interruptService.interrupt(sessionId, { turnId }),
     scheduler: {

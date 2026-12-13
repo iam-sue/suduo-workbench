@@ -31,10 +31,13 @@ export const stopPausesQueueStep: GateCStep = {
       if (await context.page.getByTestId("queue-item").count() !== 0) {
         throw new Error("删除暂停队列项后仍有残留");
       }
-      await context.page.getByTestId("queue-resume").click();
+      // 待发的删光后没有东西可拦：暂停自己解除，不留一条空的「已暂停」（需求「运行中发消息」R9），不用再点恢复。
       await paused.waitFor({ state: "hidden", timeout: 10_000 });
+      if (await context.page.getByTestId("queue-resume").count() !== 0) {
+        throw new Error("排队项删光后不应还留着「恢复」");
+      }
       if (await context.page.locator("[data-testid='user-message']").filter({ hasText: text }).count() !== 0) {
-        throw new Error("恢复空队列后不应补发已删除的文本");
+        throw new Error("排队项删光、暂停解除后不应补发已删除的文本");
       }
     } finally {
       await closeWaitWindow(context).catch(() => undefined);

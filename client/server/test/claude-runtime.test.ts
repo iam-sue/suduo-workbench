@@ -256,7 +256,13 @@ class FakeQuery {
   private wake: (() => void) | null = null;
   closed = false;
 
-  constructor(readonly options: Options, prompt: AsyncIterable<SDKUserMessage>, private readonly models: ModelInfo[] | null = null) {
+  constructor(
+    readonly options: Options,
+    prompt: AsyncIterable<SDKUserMessage>,
+    private readonly models: ModelInfo[] | null = null,
+    /** 按条撤回的结果：ok = 撤掉了，taken = 已被取走；不给 = 没有这个方法。 */
+    private readonly cancel: "ok" | "taken" | null = null,
+  ) {
     void (async () => {
       for await (const message of prompt) this.received.push(message);
     })();
@@ -314,6 +320,14 @@ class FakeQuery {
               return this.models;
             },
           }),
+      ...(this.cancel === null
+        ? {}
+        : {
+            cancelAsyncMessage: async (uuid: string) => {
+              this.calls.push("cancelAsyncMessage:" + uuid);
+              return this.cancel === "ok";
+            },
+          }),
       close: () => {
         this.closed = true;
         this.calls.push("close");
@@ -323,12 +337,12 @@ class FakeQuery {
   }
 }
 
-function setup(options: { exists?: boolean; executable?: string | null; startDelayMs?: number; idleMs?: number; backgroundIdleMaxMs?: number; agentReserveMs?: number; models?: ModelInfo[]; toolGate?: SuDuoToolGate } = {}) {
+function setup(options: { exists?: boolean; executable?: string | null; startDelayMs?: number; idleMs?: number; backgroundIdleMaxMs?: number; agentReserveMs?: number; unhandledGraceMs?: number; models?: ModelInfo[]; toolGate?: SuDuoToolGate; cancel?: "ok" | "taken" } = {}) {
   const queries: FakeQuery[] = [];
   const reportedModels: ModelInfo[][] = [];
   const sdk: ClaudeSdk = {
     query: ({ prompt, options: queryOptions }) => {
-      const fake = new FakeQuery(queryOptions, prompt, options.models ?? null);
+      const fake = new FakeQuery(queryOptions, prompt, options.models ?? null, options.cancel ?? null);
       queries.push(fake);
       return fake.asQuery();
     },
@@ -347,6 +361,7 @@ function setup(options: { exists?: boolean; executable?: string | null; startDel
     ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),
     ...(options.backgroundIdleMaxMs === undefined ? {} : { backgroundIdleMaxMs: options.backgroundIdleMaxMs }),
     ...(options.agentReserveMs === undefined ? {} : { agentReserveMs: options.agentReserveMs }),
+    ...(options.unhandledGraceMs === undefined ? {} : { unhandledGraceMs: options.unhandledGraceMs }),
     ...(options.toolGate === undefined ? {} : { toolGate: options.toolGate }),
   });
   const abort = new AbortController();
@@ -990,11 +1005,11 @@ describe("后台任务与 Agent 自己继续（会话莫名中断、一直显示
     query.emit({ ...success, user_message_uuids: ["别的消息"] });
     query.emit(stream({ type: "message_start", message: { id: "m-reply" } }));
     query.emit({ ...assistant("m-reply", [{ type: "text", text: "8 个任务被中断了" }]), user_message_uuid: turnRef.turnId, user_message_uuids: [turnRef.turnId] });
-    await vi.waitFor(() => expect(context.ofType("item.completed")).toHaveLength(1));
+    await vi.waitFor(() => expect(context.ofType("item.completed")).toHaveLength(2));
     expect(context.ofType("turn.completed")).toHaveLength(0);
     expect(context.ofType("turn.started")).toHaveLength(1);
     expect(context.ofType("usage.updated").length).toBeGreaterThanOrEqual(2);
-    expect(context.ofType("item.completed")[0]!.turnRef).toEqual({ threadId: threadRef.threadId, turnId: turnRef.turnId });
+    expect(context.ofType("item.completed")[1]!.turnRef).toEqual({ threadId: threadRef.threadId, turnId: turnRef.turnId });
     query.emit({ ...success, user_message_uuid: turnRef.turnId, user_message_uuids: [turnRef.turnId] });
     await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
     expect(turnIdOf(context.ofType("turn.completed")[0]!)).toBe(turnRef.turnId);
@@ -1155,5 +1170,463 @@ describe("后台任务与 Agent 自己继续（会话莫名中断、一直显示
     await vi.waitFor(() => expect(context.queries).toHaveLength(1));
     await vi.waitFor(() => expect(context.queries[0]!.calls).toContain("close"));
     expect(context.queries[0]!.received).toHaveLength(0);
+  });
+});
+
+describe("回合进行中发的消息照常交给 Claude（需求「运行中发消息」；2026-12-12 实测 Claude Code 2.1.337）", () => {
+  const init = { type: "system", subtype: "init", model: "claude-x", capabilities: ["interrupt_receipt_v1", "msg_lifecycle_v1"] };
+  const lifecycle = (uuid: string, state: "queued" | "started" | "completed" | "cancelled") => ({ type: "command_lifecycle", command_uuid: uuid, state });
+  const idle = { type: "system", subtype: "session_state_changed", state: "idle" };
+  const send = (threadRef: ThreadRef, text: string, clientTurnId: string, extra: Record<string, unknown> = {}) => ({ ...turnInput(threadRef, text), clientTurnId, mayJoinRunningTurn: true, ...extra });
+  const done = (uuid: string, uuids: string[] = [uuid]) => ({ ...success, user_message_uuid: uuid, user_message_uuids: uuids });
+  const stopped = (uuid: string) => ({ ...done(uuid), subtype: "error_during_execution", is_error: true, errors: [] });
+  const turnOf = (event: RuntimeEventDraft) => ((event.payload as Record<string, JsonValue>)["turn"] as Record<string, JsonValue>)["id"];
+  const itemOf = (event: RuntimeEventDraft) => (event.payload as Record<string, JsonValue>)["item"] as Record<string, JsonValue>;
+  /** 归属证据：哪条消息（clientId）被哪个回合收下。 */
+  const evidence = (context: ReturnType<typeof setup>) =>
+    context.ofType("item.completed").flatMap((event) => (itemOf(event)["type"] === "userMessage" ? [{ clientId: itemOf(event)["clientId"], turnId: event.turnRef?.turnId }] : []));
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  /** 第一条在跑；Claude 已报能力（capabilities = false 模拟不报消息状态的老版本）。 */
+  async function running(context: ReturnType<typeof setup>, capabilities = true) {
+    const threadRef = await started(context);
+    const first = await context.runtime.startTurn(send(threadRef, "一", "c-a"));
+    await vi.waitFor(() => expect(context.queries[0]?.received).toHaveLength(1));
+    const query = context.queries[0]!;
+    if (capabilities) query.emit(init);
+    await tick();
+    const next = async (text: string, clientTurnId: string, extra: Record<string, unknown> = {}) => (await context.runtime.startTurn(send(threadRef, text, clientTurnId, extra))).turnRef.turnId;
+    return { threadRef, query, a: first.turnRef.turnId, next };
+  }
+
+  it("工具轮之间被取走：立刻交给 Claude、不另开回合；它报取走时在当前回合上记归属证据，只收口一次", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("补充", "c-b");
+    await vi.waitFor(() => expect(query.received).toHaveLength(2));
+    expect(query.received[1]!.uuid).toBe(b);
+    expect(context.ofType("turn.started")).toHaveLength(1);
+    // 开回合的消息自己也有一条证据（界面据此分「新一轮」与「并入」）
+    expect(evidence(context)).toEqual([{ clientId: "c-a", turnId: a }]);
+    query.emit(lifecycle(b, "queued"));
+    query.emit(lifecycle(b, "started"));
+    await vi.waitFor(() => expect(evidence(context)).toEqual([{ clientId: "c-a", turnId: a }, { clientId: "c-b", turnId: a }]));
+    expect(context.ofType("turn.completed")).toHaveLength(0);
+    query.emit(lifecycle(b, "completed"));
+    query.emit(done(a, [a, b]));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    expect(turnOf(context.ofType("turn.completed")[0]!)).toBe(a);
+    await tick();
+    expect(context.ofType("turn.started")).toHaveLength(1);
+    expect(query.received).toHaveLength(2);
+  });
+
+  it("当前回合先结束：收口的同一刻接成下一轮（消息已在 Claude 手里，不再推一次），之后带它 ID 的帧与 result 归它", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("下一件事", "c-b");
+    query.emit(lifecycle(b, "queued"));
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.started")).toHaveLength(2));
+    const types = context.events.map((event) => event.type);
+    expect(types.indexOf("turn.completed")).toBeLessThan(types.lastIndexOf("turn.started"));
+    expect(turnOf(context.ofType("turn.started")[1]!)).toBe(b);
+    expect(evidence(context)).toEqual([{ clientId: "c-a", turnId: a }, { clientId: "c-b", turnId: b }]);
+    query.emit(lifecycle(a, "completed"));
+    query.emit(lifecycle(b, "started"));
+    query.emit({ ...stream({ type: "message_start", message: { id: "m-b" } }), user_message_uuid: b });
+    query.emit({ ...assistant("m-b", [{ type: "text", text: "好的" }]), user_message_uuid: b });
+    query.emit(done(b));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(2));
+    expect(turnOf(context.ofType("turn.completed")[1]!)).toBe(b);
+    expect(context.ofType("item.completed").find((event) => itemOf(event)["text"] === "好的")?.turnRef?.turnId).toBe(b);
+    expect(query.received).toHaveLength(2);
+  });
+
+  it("几条被 Claude 合成一轮：第一条接成当前回合，后面的记为并入它；带最后一条 ID 的帧与 result 归这一轮", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("二", "c-b");
+    const c = await next("三", "c-c");
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.started")).toHaveLength(2));
+    query.emit(lifecycle(b, "started"));
+    query.emit(lifecycle(c, "started"));
+    await vi.waitFor(() => expect(evidence(context)).toContainEqual({ clientId: "c-c", turnId: b }));
+    query.emit({ ...assistant("m-bc", [{ type: "text", text: "两件一起" }]), user_message_uuid: c });
+    query.emit(idle);
+    // 带的是并进来那条的 ID：算这一轮回过话了，空闲即收口
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(2));
+    expect(turnOf(context.ofType("turn.completed")[1]!)).toBe(b);
+    expect(context.ofType("turn.started")).toHaveLength(2);
+
+    const again = setup();
+    const other = await running(again);
+    const d = await other.next("二", "c-b");
+    const e = await other.next("三", "c-c");
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(again.ofType("turn.started")).toHaveLength(2));
+    other.query.emit(lifecycle(d, "started"));
+    other.query.emit(lifecycle(e, "started"));
+    other.query.emit(done(e, [d, e]));
+    await vi.waitFor(() => expect(again.ofType("turn.completed")).toHaveLength(2));
+    expect(turnOf(again.ofType("turn.completed")[1]!)).toBe(d);
+    await tick();
+    expect(again.ofType("turn.started")).toHaveLength(2);
+  });
+
+  it("不能直接交的照旧排在后面：没带并入标记、这个版本不报消息状态、要换档位或模型、前面已有在等的", async () => {
+    const plain = setup();
+    const first = await running(plain);
+    await plain.runtime.startTurn({ ...turnInput(first.threadRef, "二"), clientTurnId: "c-b" });
+    await tick();
+    expect(first.query.received).toHaveLength(1);
+
+    const old = setup();
+    const second = await running(old, false);
+    await second.next("二", "c-b");
+    await tick();
+    expect(second.query.received).toHaveLength(1);
+
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("只读看看", "c-b", { approvalMode: "readonly" });
+    const c = await next("三", "c-c");
+    await tick();
+    expect(query.received).toHaveLength(1);
+    // 当前回合结束后按原来的先后发出：只读要重启查询
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.queries).toHaveLength(2));
+    await vi.waitFor(() => expect(context.queries[1]!.received).toHaveLength(1));
+    expect(context.queries[1]!.received[0]!.uuid).toBe(b);
+    context.queries[1]!.emit(done(b));
+    await vi.waitFor(() => expect(context.queries).toHaveLength(3));
+    await vi.waitFor(() => expect(context.queries[2]!.received).toHaveLength(1));
+    expect(context.queries[2]!.received[0]!.uuid).toBe(c);
+
+    const model = setup();
+    const third = await running(model);
+    await third.next("换个模型", "c-b", { model: "claude-y" });
+    await tick();
+    expect(third.query.received).toHaveLength(1);
+  });
+
+  it("停止只停当前这一轮：Claude 手里排着的消息不撤回，接着作为下一轮", async () => {
+    const context = setup({ cancel: "ok" });
+    const { threadRef, query, a, next } = await running(context);
+    const b = await next("下一件事", "c-b");
+    await context.runtime.interrupt({ sessionId: "s-1", threadRef, turnId: a });
+    expect(query.calls).toContain("interrupt");
+    expect(query.calls.some((call) => call.startsWith("cancelAsyncMessage"))).toBe(false);
+    query.emit(stopped(a));
+    await vi.waitFor(() => expect(context.ofType("turn.started")).toHaveLength(2));
+    expect(turnOf(context.ofType("turn.interrupted")[0]!)).toBe(a);
+    expect(turnOf(context.ofType("turn.started")[1]!)).toBe(b);
+  });
+
+  it("只停还排着的那一条：撤得回就给它终态、不动正在跑的回合；已被取走的归当前回合", async () => {
+    const context = setup({ cancel: "ok" });
+    const { threadRef, query, a, next } = await running(context);
+    const b = await next("补充", "c-b");
+    await context.runtime.interrupt({ sessionId: "s-1", threadRef, turnId: b });
+    expect(query.calls).toContain("cancelAsyncMessage:" + b);
+    expect(query.calls).not.toContain("interrupt");
+    await vi.waitFor(() => expect(context.ofType("turn.interrupted")).toHaveLength(1));
+    expect(turnOf(context.ofType("turn.interrupted")[0]!)).toBe(b);
+    // Claude 随后报它取消：不重复给终态；当前回合照常结束，不再接它
+    query.emit(lifecycle(b, "cancelled"));
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    await tick();
+    expect(context.ofType("turn.started")).toHaveLength(1);
+    expect(context.ofType("turn.interrupted")).toHaveLength(1);
+
+    const taken = setup({ cancel: "taken" });
+    const other = await running(taken);
+    const c = await other.next("补充", "c-b");
+    await expect(taken.runtime.interrupt({ sessionId: "s-1", threadRef: other.threadRef, turnId: c })).rejects.toThrow(/no active turn/);
+    other.query.emit(lifecycle(c, "started"));
+    await vi.waitFor(() => expect(evidence(taken)).toContainEqual({ clientId: "c-b", turnId: other.a }));
+    expect(other.query.calls).not.toContain("interrupt");
+  });
+
+  it("接成了下一轮、Claude 还没开始它时点停止：撤回这条消息即可；没法按条撤回时等它真的开始再中断", async () => {
+    const context = setup({ cancel: "ok" });
+    const { threadRef, query, a, next } = await running(context);
+    const b = await next("下一件事", "c-b");
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.started")).toHaveLength(2));
+    await context.runtime.interrupt({ sessionId: "s-1", threadRef, turnId: b });
+    await vi.waitFor(() => expect(context.ofType("turn.interrupted")).toHaveLength(1));
+    expect(context.ofType("turn.interrupted")[0]).toMatchObject({ payload: { turn: { id: b, status: "interrupted", error: null } } });
+    expect(query.calls).not.toContain("interrupt");
+
+    const bare = setup();
+    const other = await running(bare);
+    const c = await other.next("下一件事", "c-b");
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(bare.ofType("turn.started")).toHaveLength(2));
+    await bare.runtime.interrupt({ sessionId: "s-1", threadRef: other.threadRef, turnId: c });
+    expect(other.query.calls).not.toContain("interrupt");
+    other.query.emit(lifecycle(c, "started"));
+    await vi.waitFor(() => expect(other.query.calls).toContain("interrupt"));
+    other.query.emit(stopped(c));
+    await vi.waitFor(() => expect(bare.ofType("turn.interrupted")).toHaveLength(1));
+    expect(turnOf(bare.ofType("turn.interrupted")[0]!)).toBe(c);
+  });
+
+  it("Claude 进程中途退出：手里排着的收回来，在新进程里按原顺序发出；接成当前回合还没开始的重推一次、不重复报开始", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("二", "c-b");
+    const c = await next("三", "c-c");
+    query.fail(new Error("boom"));
+    await vi.waitFor(() => expect(context.queries).toHaveLength(2));
+    await vi.waitFor(() => expect(context.queries[1]!.received).toHaveLength(1));
+    expect(context.queries[1]!.received[0]!.uuid).toBe(b);
+    expect(context.ofType("turn.completed")[0]).toMatchObject({ payload: { turn: { id: a, status: "failed" } } });
+    expect(context.ofType("turn.started").map(turnOf)).toEqual([a, b]);
+    context.queries[1]!.emit(done(b));
+    await vi.waitFor(() => expect(context.queries[1]!.received).toHaveLength(2));
+    expect(context.queries[1]!.received[1]!.uuid).toBe(c);
+
+    const again = setup();
+    const other = await running(again);
+    const d = await other.next("二", "c-b");
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(again.ofType("turn.started")).toHaveLength(2));
+    other.query.fail(new Error("boom"));
+    await vi.waitFor(() => expect(again.queries).toHaveLength(2));
+    await vi.waitFor(() => expect(again.queries[1]!.received).toHaveLength(1));
+    expect(again.queries[1]!.received[0]!.uuid).toBe(d);
+    expect(again.ofType("turn.started")).toHaveLength(2);
+    expect(again.ofType("turn.completed")).toHaveLength(1);
+    // 再退出一次：不再重推，按失败收口
+    again.queries[1]!.fail(new Error("boom again"));
+    await vi.waitFor(() => expect(again.ofType("turn.completed")).toHaveLength(2));
+    expect(again.ofType("turn.completed")[1]).toMatchObject({ payload: { turn: { id: d, status: "failed" } } });
+    await tick();
+    expect(again.queries).toHaveLength(2);
+  });
+
+  it("兜底：result 的名单里有而没报取走的按并入记在终态之前；Claude 确认收到却空闲了、或它自己取消了，如实记为没处理", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("补充", "c-b");
+    query.emit(done(a, [a, b]));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    expect(evidence(context)).toEqual([{ clientId: "c-a", turnId: a }, { clientId: "c-b", turnId: a }]);
+    const types = context.events.map((event) => event.type);
+    expect(types.lastIndexOf("item.completed")).toBeLessThan(types.indexOf("turn.completed"));
+    await tick();
+    expect(context.ofType("turn.started")).toHaveLength(1);
+
+    const unhandled = setup({ unhandledGraceMs: 60 });
+    const other = await running(unhandled);
+    const c = await other.next("下一件事", "c-b");
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(unhandled.ofType("turn.started")).toHaveLength(2));
+    // 还没确认收到：说不清它拿没拿到，到点也不收口
+    other.query.emit(idle);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(unhandled.ofType("turn.completed")).toHaveLength(1);
+    other.query.emit(lifecycle(c, "queued"));
+    other.query.emit(idle);
+    // 不当场下结论（这次空闲可能是它取走消息之前报的），过一会儿还没动静才算
+    await tick();
+    expect(unhandled.ofType("turn.completed")).toHaveLength(1);
+    await vi.waitFor(() => expect(unhandled.ofType("turn.completed")).toHaveLength(2));
+    expect(unhandled.ofType("turn.completed")[1]).toMatchObject({ payload: { turn: { id: c, status: "failed", error: { message: expect.stringMatching(/without handling.*It wasn't run; send it again/) as unknown as string } } } });
+
+    const dropped = setup();
+    const third = await running(dropped);
+    const e = await third.next("补充", "c-b");
+    third.query.emit(lifecycle(e, "cancelled"));
+    await vi.waitFor(() => expect(dropped.ofType("turn.completed")).toHaveLength(1));
+    // 说明里的「It wasn't run; send it again」是界面认这类失败、换成看的人的语言的依据（web 的 turnErrorKind）
+    expect(dropped.ofType("turn.completed")[0]).toMatchObject({ payload: { turn: { id: e, status: "failed", error: { message: expect.stringContaining("It wasn't run; send it again") as unknown as string } } } });
+    // 失败的回合和这条消息对得上（界面的「重试」据此找到它），证据挂在它自己的回合上、不落到正在跑的那一轮
+    expect(evidence(dropped)).toEqual([{ clientId: "c-a", turnId: third.a }, { clientId: "c-b", turnId: e }]);
+    third.query.emit(done(third.a));
+    await vi.waitFor(() => expect(dropped.ofType("turn.completed")).toHaveLength(2));
+    await tick();
+    expect(dropped.ofType("turn.started")).toHaveLength(1);
+  });
+
+  it("空闲之后它开始了就不算没处理：报空闲后才取走的、让上一轮以空闲收口的那一次，都不把接过来的这条判成失败", async () => {
+    const late = setup({ unhandledGraceMs: 60 });
+    const { query, a, next } = await running(late);
+    const b = await next("下一件事", "c-b");
+    query.emit(lifecycle(b, "queued"));
+    query.emit(done(a));
+    await vi.waitFor(() => expect(late.ofType("turn.started")).toHaveLength(2));
+    query.emit(idle);
+    query.emit(lifecycle(b, "started"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(late.ofType("turn.completed")).toHaveLength(1);
+    query.emit(done(b));
+    await vi.waitFor(() => expect(late.ofType("turn.completed")).toHaveLength(2));
+    expect(late.ofType("turn.completed")[1]).toMatchObject({ payload: { turn: { id: b, status: "completed" } } });
+
+    // 当前回合回过话、没给 result 就空闲了（以空闲收口）：同一次空闲不把刚接过来的那条判成没处理
+    const closing = setup({ unhandledGraceMs: 10_000 });
+    const other = await running(closing);
+    const c = await other.next("下一件事", "c-b");
+    other.query.emit(lifecycle(c, "queued"));
+    other.query.emit({ ...stream({ type: "message_start", message: { id: "m-1" } }), user_message_uuid: other.a });
+    other.query.emit(idle);
+    await vi.waitFor(() => expect(closing.ofType("turn.started")).toHaveLength(2));
+    await tick();
+    expect(closing.ofType("turn.completed")).toHaveLength(1);
+    expect(turnOf(closing.ofType("turn.completed")[0]!)).toBe(other.a);
+    other.query.emit(lifecycle(c, "started"));
+    other.query.emit(done(c));
+    await vi.waitFor(() => expect(closing.ofType("turn.completed")).toHaveLength(2));
+    expect(closing.ofType("turn.completed")[1]).toMatchObject({ payload: { turn: { id: c, status: "completed" } } });
+  });
+
+  it("交出之后换了档位：还排着的收回来、等当前回合结束后在新档位的查询里发；撤不回的也不在旧查询里接成下一轮", async () => {
+    const context = setup({ cancel: "ok" });
+    const { threadRef, query, a, next } = await running(context);
+    const b = await next("补充", "c-b");
+    await vi.waitFor(() => expect(query.received).toHaveLength(2));
+    await context.runtime.setApprovalMode({ threadRef, approvalMode: "readonly" });
+    expect(query.calls).toContain("cancelAsyncMessage:" + b);
+    // Claude 随后报它取消：这是我们收回的，不给终态
+    query.emit(lifecycle(b, "cancelled"));
+    // 收回之后再发的排在它后面，不抢先
+    const c = await next("三", "c-c", { approvalMode: "readonly" });
+    await tick();
+    expect(query.received).toHaveLength(2);
+    expect(context.ofType("turn.interrupted")).toHaveLength(0);
+    expect(context.ofType("turn.completed")).toHaveLength(0);
+    query.emit(done(a));
+    // 当前回合结束：换一条只读的查询，按原来的先后发
+    await vi.waitFor(() => expect(context.queries).toHaveLength(2));
+    expect(query.calls).toContain("close");
+    await vi.waitFor(() => expect(context.queries[1]!.received).toHaveLength(1));
+    expect(context.queries[1]!.received[0]!.uuid).toBe(b);
+    expect(context.ofType("turn.started").map(turnOf)).toEqual([a, b]);
+    expect(evidence(context)).toEqual([{ clientId: "c-a", turnId: a }, { clientId: "c-b", turnId: b }]);
+    context.queries[1]!.emit(done(b));
+    await vi.waitFor(() => expect(context.queries[1]!.received).toHaveLength(2));
+    expect(context.queries[1]!.received[1]!.uuid).toBe(c);
+
+    // 没法按条撤回：它留在 Claude 手里；当前回合结束时不接（接了就是在旧档位的查询里跑），关掉查询、在新档位的查询里发
+    const stuck = setup();
+    const other = await running(stuck);
+    const d = await other.next("补充", "c-b");
+    await vi.waitFor(() => expect(other.query.received).toHaveLength(2));
+    await stuck.runtime.setApprovalMode({ threadRef: other.threadRef, approvalMode: "readonly" });
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(stuck.queries).toHaveLength(2));
+    expect(other.query.calls).toContain("close");
+    await vi.waitFor(() => expect(stuck.queries[1]!.received).toHaveLength(1));
+    expect(stuck.queries[1]!.received[0]!.uuid).toBe(d);
+    expect(stuck.ofType("turn.started").map(turnOf)).toEqual([other.a, d]);
+    expect(evidence(stuck)).toEqual([{ clientId: "c-a", turnId: other.a }, { clientId: "c-b", turnId: d }]);
+
+    // 换档之前就被取走的：归当前回合，不收回、不重发
+    const joined = setup({ cancel: "taken" });
+    const third = await running(joined);
+    const e = await third.next("补充", "c-b");
+    third.query.emit(lifecycle(e, "started"));
+    await vi.waitFor(() => expect(evidence(joined)).toContainEqual({ clientId: "c-b", turnId: third.a }));
+    await joined.runtime.setApprovalMode({ threadRef: third.threadRef, approvalMode: "readonly" });
+    third.query.emit(done(third.a, [third.a, e]));
+    await vi.waitFor(() => expect(joined.ofType("turn.completed")).toHaveLength(1));
+    await tick();
+    expect(joined.queries).toHaveLength(1);
+    expect(joined.ofType("turn.started")).toHaveLength(1);
+  });
+
+  it("当前回合自己的消息还没推出去时不往前插：紧跟着来的那条排在它后面", async () => {
+    const context = setup();
+    const { threadRef, query, a } = await running(context);
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    // 换模型的一条（先套用设置、再推消息）与紧跟着的一条同时到
+    const [b, c] = await Promise.all([
+      context.runtime.startTurn(send(threadRef, "二", "c-b", { model: "claude-y" })),
+      context.runtime.startTurn(send(threadRef, "三", "c-c", { model: "claude-y" })),
+    ]);
+    await vi.waitFor(() => expect(query.received).toHaveLength(2));
+    await tick();
+    expect(query.received.map((message) => message.uuid)).toEqual([a, b.turnRef.turnId]);
+    expect(context.ofType("turn.started").map(turnOf)).toEqual([a, b.turnRef.turnId]);
+    query.emit(done(b.turnRef.turnId));
+    await vi.waitFor(() => expect(query.received).toHaveLength(3));
+    expect(query.received[2]!.uuid).toBe(c.turnRef.turnId);
+  });
+
+  it("已经并进当前回合的消息：进程退出后随那一轮一起收口，不在新进程里再发一遍", async () => {
+    const context = setup();
+    const { query, a, next } = await running(context);
+    const b = await next("补充", "c-b");
+    query.emit(lifecycle(b, "started"));
+    await vi.waitFor(() => expect(evidence(context)).toContainEqual({ clientId: "c-b", turnId: a }));
+    query.fail(new Error("boom"));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    expect(context.ofType("turn.completed")[0]).toMatchObject({ payload: { turn: { id: a, status: "failed" } } });
+    await tick();
+    expect(context.queries).toHaveLength(1);
+    expect(context.ofType("turn.started")).toHaveLength(1);
+  });
+
+  it("接成了下一轮、还没开始时点停止而撤不回（刚被取走）：按正在跑的回合中断；记了「开始就停」的进程退出后不再发", async () => {
+    const context = setup({ cancel: "taken" });
+    const { threadRef, query, a, next } = await running(context);
+    const b = await next("下一件事", "c-b");
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.started")).toHaveLength(2));
+    await context.runtime.interrupt({ sessionId: "s-1", threadRef, turnId: b });
+    expect(query.calls).toContain("cancelAsyncMessage:" + b);
+    expect(query.calls).toContain("interrupt");
+    query.emit(stopped(b));
+    await vi.waitFor(() => expect(context.ofType("turn.interrupted")).toHaveLength(1));
+    expect(turnOf(context.ofType("turn.interrupted")[0]!)).toBe(b);
+
+    // 没法按条撤回、记了「开始就停」；它还没开始进程就没了：按停止给终态，不在新进程里发
+    const bare = setup();
+    const other = await running(bare);
+    const c = await other.next("补充", "c-b");
+    await bare.runtime.interrupt({ sessionId: "s-1", threadRef: other.threadRef, turnId: c });
+    expect(bare.ofType("turn.interrupted")).toHaveLength(0);
+    other.query.fail(new Error("boom"));
+    await vi.waitFor(() => expect(bare.ofType("turn.interrupted")).toHaveLength(1));
+    expect(turnOf(bare.ofType("turn.interrupted")[0]!)).toBe(c);
+    await vi.waitFor(() => expect(bare.ofType("turn.completed")).toHaveLength(1));
+    await tick();
+    expect(bare.queries).toHaveLength(1);
+    expect(bare.ofType("turn.started")).toHaveLength(1);
+  });
+
+  it("Claude 刚说要自己接着干、还没报出回合时不提前交；它报出回合后发的可以并进去", async () => {
+    const context = setup({ agentReserveMs: 10_000 });
+    const { query, a, next } = await running(context);
+    query.emit(done(a));
+    await vi.waitFor(() => expect(context.ofType("turn.completed")).toHaveLength(1));
+    query.emit({ type: "system", subtype: "session_state_changed", state: "running" });
+    await tick();
+    await next("进度如何", "c-b");
+    await tick();
+    expect(query.received).toHaveLength(1);
+
+    const joined = setup({ agentReserveMs: 10_000 });
+    const other = await running(joined);
+    other.query.emit(done(other.a));
+    await vi.waitFor(() => expect(joined.ofType("turn.completed")).toHaveLength(1));
+    other.query.emit({ type: "system", subtype: "session_state_changed", state: "running" });
+    other.query.emit(stream({ type: "message_start", message: { id: "m-agent" } }));
+    await vi.waitFor(() => expect(joined.ofType("turn.started")).toHaveLength(2));
+    const agentTurnId = turnOf(joined.ofType("turn.started")[1]!);
+    const c = await other.next("顺便看下日志", "c-c");
+    await vi.waitFor(() => expect(other.query.received).toHaveLength(2));
+    other.query.emit(lifecycle(c, "started"));
+    await vi.waitFor(() => expect(evidence(joined)).toContainEqual({ clientId: "c-c", turnId: agentTurnId }));
+    other.query.emit({ ...success, user_message_uuid: c, user_message_uuids: [c] });
+    await vi.waitFor(() => expect(joined.ofType("turn.completed")).toHaveLength(2));
+    await tick();
+    expect(joined.ofType("turn.started")).toHaveLength(2);
   });
 });

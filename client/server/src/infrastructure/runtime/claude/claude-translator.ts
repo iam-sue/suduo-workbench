@@ -95,6 +95,14 @@ export class ClaudeTurnTranslator {
     ];
   }
 
+  /**
+   * 归属证据（与 Codex 的 userMessage 条目同形）：这条消息被当前回合收下了——开回合的那一条，或回合进行中并进来的。
+   * clientId 是发送时的 clientTurnId；界面的归属三态、回合整理、委派跟踪都按它认。正文不带（账本里的 message.submitted 已有）。
+   */
+  userMessage(messageId: string, clientId: string): TranslatedEvent {
+    return this.item("item.completed", { type: "userMessage", id: "user:" + messageId, clientId, content: [] });
+  }
+
   markInterruptRequested(): void {
     this.interruptRequested = true;
   }

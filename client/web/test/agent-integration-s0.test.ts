@@ -24,6 +24,19 @@ describe("Agent 自己的登录类报错", () => {
   });
 });
 
+describe("交给 Claude、它却没有执行的消息（需求「运行中发消息」R6）", () => {
+  it("运行时的两句说明都按看的人的语言说，不留英文原文", () => {
+    // 原文见 server 的 claude-runtime.ts：UNHANDLED_MESSAGE、DROPPED_MESSAGE。
+    for (const raw of [
+      "Claude Code went idle without handling this message. It wasn't run; send it again if it's still needed.",
+      "Claude Code dropped this message before starting it. It wasn't run; send it again if it's still needed.",
+    ]) {
+      expect(localizeTurnError(raw, messagesFor("zh-CN")), raw).toBe("Agent 没有执行这条消息。还需要的话，重新发一次。");
+      expect(localizeTurnError(raw, messagesFor("en")), raw).toBe("The agent didn't run this message. Send it again if it's still needed.");
+    }
+  });
+});
+
 describe("找不到 Agent 自己的会话记录", () => {
   it("按 code 用看的人的语言渲染；参数不全退回原文", () => {
     const payload = { code: "agent-history-missing", message: "fallback", params: { agent: "Claude Code" } };

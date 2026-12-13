@@ -102,7 +102,7 @@ export const AGENT_CATALOG: readonly AgentDescriptor[] = [
     homepageUrl: "https://code.claude.com/docs",
     termsUrl: "https://code.claude.com/docs/en/legal-and-compliance",
     update: { latest: { kind: "claude-releases" }, command: { kind: "self", args: ["update"] } },
-    capabilities: ["image_input", "plan", "token_usage", "skills", "model_switch", "reasoning_effort", "session_resume", "mcp_http"],
+    capabilities: ["image_input", "plan", "token_usage", "skills", "model_switch", "reasoning_effort", "active_turn_guidance", "session_resume", "mcp_http"],
     readOnlyCapable: true,
   },
   {
@@ -122,7 +122,7 @@ export const AGENT_CATALOG: readonly AgentDescriptor[] = [
     install: { unix: null, windows: null },
     homepageUrl: "https://developers.openai.com/codex",
     termsUrl: "https://openai.com/policies/",
-    capabilities: ["image_input", "plan", "reasoning_summary", "token_usage", "skills", "model_switch", "reasoning_effort", "session_resume", "mcp_http"],
+    capabilities: ["image_input", "plan", "reasoning_summary", "token_usage", "skills", "model_switch", "reasoning_effort", "active_turn_guidance", "session_resume", "mcp_http"],
     readOnlyCapable: true,
   },
   {

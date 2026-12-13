@@ -174,6 +174,11 @@ export interface StartTurnInput {
   model?: string | null;
   /** 会话级推理强度，语义同 model。 */
   reasoningEffort?: string | null;
+  /**
+   * 这条消息可以并进正在跑的回合（人在回合进行中直接发的、不要求单独成轮）。Claude 运行时据此把消息立刻交给 Claude，
+   * 由它决定并入当前回合还是接着作为下一轮；Codex 本来就并入，ACP 一次只跑一个，都不读它。
+   */
+  mayJoinRunningTurn?: boolean;
 }
 
 export interface StartTurnResult {

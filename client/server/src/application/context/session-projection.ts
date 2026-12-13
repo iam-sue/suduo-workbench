@@ -6,8 +6,9 @@ import { redactSecrets } from "../session-activity.js";
  * 账本里的条目已是统一条目模型（Codex 形状，Claude / ACP 由各自的翻译器转好），所以这里与 Agent 无关。
  *
  * 回合按运行时的回合（turn.started 与事件的 turnRef）切，不按用户消息切：回合进行中又发的消息，
- * Codex 会并入这一轮（userMessage 条目带 clientId = 发送时的 clientTurnId，报在真正收下它的回合里），
- * Claude / ACP 会排到下一轮——没有归属证据的消息归给它之后开始的那一轮。
+ * Codex 会并入这一轮（userMessage 条目带 clientId = 发送时的 clientTurnId，报在真正收下它的回合里）；
+ * Claude Code 来得及也并入、来不及就接成下一轮，两种都有同形的证据（2026-12 起；之前的账本里它的消息没有证据）；
+ * ACP 会排到下一轮。没有归属证据的消息归给它之后开始的那一轮。
  * 回合里收：最终回答（最后一条 agentMessage）、命令、工具调用、文件改动、结束状态。流式增量不看（只用 item.completed）。
  */
 

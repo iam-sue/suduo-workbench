@@ -19,6 +19,7 @@
     "gate:b": "pnpm run build && tsx test/gate-b.real.ts",
     "verify:room-deny": "tsx test/room-deny.real.ts",
     "verify:room-deny-claude": "tsx test/room-deny-claude.real.ts",
+    "verify:claude-midturn": "tsx test/claude-midturn.real.ts",
     "verify:room-deny-opencode": "tsx test/room-deny-opencode.real.ts",
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },

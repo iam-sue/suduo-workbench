@@ -99,9 +99,26 @@ function hasSendable(items: readonly QueueItem[]): boolean {
   return items.some((item) => item.unconfirmed !== true);
 }
 
+/**
+ * 只为「先别发下一条」而设的暂停。队列里没有待发的、也没有在途的时没有东西可拦：待发的被删光或取回、在途的那条了结之后
+ * 自动解除——空的排队面板上不挂一条「已暂停 · 你点了停止」（看上去像刚发的消息在排队）。
+ * 带着消息去向说明的暂停（没发出、发送失败、去向没确认，以及在本机队列里轮到了却开不起来）不经这里，留到人处理。
+ */
+const HOLD_ONLY_REASONS: ReadonlySet<PausedReason> = new Set<PausedReason>(["user_stop", "turn_failed", "turn_interrupted", "restored", "locale_switched"]);
+
+function releaseEmptyHold(state: QueueState): QueueState {
+  if (state.items.length > 0 || state.inflight !== null) {
+    return state;
+  }
+  if (state.status === "paused" && state.pausedReason !== null && HOLD_ONLY_REASONS.has(state.pausedReason)) {
+    return { ...state, status: "idle", pausedReason: null };
+  }
+  return state;
+}
+
 function settled(state: QueueState, items: QueueItem[]): QueueState {
   if (state.status === "paused" || state.status === "dispatch") {
-    return { ...state, items };
+    return releaseEmptyHold({ ...state, items });
   }
   return { ...state, items, status: hasSendable(items) ? "waiting" : "idle" };
 }
@@ -133,6 +150,10 @@ export function takeItem(state: QueueState, id: string): { state: QueueState; it
 /** 暂停不清 inflight：已经发出去的那一条仍要等它的终态对账，只是不再取下一项。 */
 export function pause(state: QueueState, reason: PausedReason): QueueState {
   if (state.status === "paused" && state.pausedReason === reason) {
+    return state;
+  }
+  if (reason === "user_stop" && state.items.length === 0 && state.inflight === null) {
+    // 点停止时队列里没有待发的、也没有在途的：没有东西可拦，不进入暂停。
     return state;
   }
   return { ...state, status: "paused", pausedReason: reason };
@@ -272,6 +293,10 @@ export function reconcile(state: QueueState, projection: ConversationProjection,
         }
       } else {
         next = pause({ ...next, inflight: null }, meta.status === "interrupted" ? "turn_interrupted" : "turn_failed");
+      }
+      // 在途的这一条了结后队列空了：只为拦下一条而设的暂停随之解除。
+      if (ended) {
+        next = releaseEmptyHold(next);
       }
     }
   }

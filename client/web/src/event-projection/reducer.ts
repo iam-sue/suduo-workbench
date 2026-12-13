@@ -173,6 +173,8 @@ interface TurnState {
   key: string;
   turnId: string | null;
   sawStart: boolean;
+  /** Agent 自己接着干的回合（turn.started 带 trigger = agent）：不是哪条消息开的，落进来的消息都算并入。 */
+  byAgent: boolean;
   terminal: "completed" | "interrupted" | "failed" | null;
   startedTs: number;
   endedTs: number | null;
@@ -226,6 +228,7 @@ export function projectEvents(
       key,
       turnId,
       sawStart: false,
+      byAgent: false,
       terminal: null,
       startedTs: ts,
       endedTs: null,
@@ -352,6 +355,7 @@ export function projectEvents(
       const turn = turnOf(turnId, event.ts);
       turn.sawStart = true;
       turn.startedTs = Math.min(turn.startedTs, event.ts);
+      if (objectValue(payload["turn"])["trigger"] === "agent") turn.byAgent = true;
       continue;
     }
 
@@ -506,8 +510,9 @@ export function projectEvents(
       continue;
     }
     const firstSeq = Math.min(...items.values());
-    // ③ 回合内 seq 最小的 userMessage item → 已作为新一轮；④ 其余 → 已并入当前工作
-    message.attribution = mySeq === firstSeq ? "new-turn" : "merged";
+    // ③ 回合内 seq 最小的 userMessage item → 已作为新一轮；④ 其余 → 已并入当前工作。
+    // Agent 自己接着干的回合不是哪条消息开的：落进去的消息哪怕是第一条也算并入（Claude Code 会这样）。
+    message.attribution = mySeq === firstSeq && !state.byAgent ? "new-turn" : "merged";
     message.interruptedNote =
       message.attribution === "merged" && state.terminal === "interrupted";
   }

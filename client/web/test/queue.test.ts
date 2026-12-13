@@ -188,6 +188,44 @@ describe("queue 状态机 · 服务端本机队列（多 Agent 协作 S8）", ()
   });
 });
 
+describe("queue 状态机 · 空的排队面板不挂「已暂停」（需求「运行中发消息」R9）", () => {
+  it("点停止时队列里没有待发的、也没有在途的：不进入暂停；有待发的照旧暂停", () => {
+    const empty = baselined(emptyQueue());
+    expect(pause(empty, "user_stop")).toBe(empty);
+    expect(pause(baselined(enqueue(emptyQueue(), item("a"))), "user_stop")).toMatchObject({ status: "paused", pausedReason: "user_stop" });
+  });
+
+  it("因停止 / 上一轮失败 / 上一轮被中断而暂停的队列：待发的被删光或取回后自动解除，之后入队照常等出队", () => {
+    for (const reason of ["user_stop", "turn_failed", "turn_interrupted"] as const) {
+      const paused = pause(baselined(enqueue(enqueue(emptyQueue(), item("a")), item("b"))), reason);
+      const one = removeItem(paused, "a");
+      expect(one).toMatchObject({ status: "paused", pausedReason: reason });
+      const none = takeItem(one, "b").state;
+      expect(none).toMatchObject({ items: [], status: "idle", pausedReason: null });
+      expect(enqueue(none, item("c")).status).toBe("waiting");
+    }
+  });
+
+  it("点停止时只有在途的一条：先暂停；它了结后队列空了，暂停解除（完成、被中断都一样）", () => {
+    for (const status of ["completed", "interrupted"] as const) {
+      let state = onSendAccepted(beginDispatch(baselined(enqueue(emptyQueue(), item("a"))), 0), "c-a", 0);
+      state = pause(state, "user_stop");
+      expect(state).toMatchObject({ status: "paused", pausedReason: "user_stop" });
+      state = reconcile(state, projection({ users: [{ clientTurnId: "c-a", turnId: "T1" }], meta: [{ turnId: "T1", status, endedSeq: 3 }], lastSeq: 3 }), 100);
+      expect(state).toMatchObject({ items: [], inflight: null, status: "idle", pausedReason: null });
+    }
+  });
+
+  it("带消息去向说明的暂停不解除：去向没确认、在本机队列里没发出，队列空着也留到人处理", () => {
+    let unconfirmed = onSendAccepted(beginDispatch(baselined(enqueue(emptyQueue(), item("a"))), 0), "c-a", 0);
+    unconfirmed = reconcile(unconfirmed, projection({}), ATTRIBUTION_DEADLINE_MS + 1);
+    expect(unconfirmed).toMatchObject({ items: [], status: "paused", pausedReason: "attribution_unconfirmed" });
+    // 这时再点停止：没有东西可拦，原来的说明留着
+    expect(pause(unconfirmed, "user_stop")).toBe(unconfirmed);
+    expect(reconcile(unconfirmed, projection({ lastSeq: 9 }), ATTRIBUTION_DEADLINE_MS + 2_000)).toMatchObject({ status: "paused", pausedReason: "attribution_unconfirmed" });
+  });
+});
+
 describe("queue 状态机 · 协商补充用例", () => {
   it("seenSeq 基线：首次 reconcile 只设水位，历史 failed/interrupted 不触发暂停、不盖掉 restored", () => {
     const storage = new MemoryStorage();

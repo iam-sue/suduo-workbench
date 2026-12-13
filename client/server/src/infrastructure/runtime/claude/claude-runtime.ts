@@ -60,6 +60,11 @@ export const CLAUDE_RUNTIME_ID = "claude-local";
 export const CLAUDE_RUNTIME_KIND = "claude-sdk";
 export const CLAUDE_AGENT_ID = "claude-code";
 
+/** Claude 实时报告每条消息着落（排队、取走、完成、取消）的能力名：有它才把回合进行中的消息提前交出去。 */
+const MESSAGE_LIFECYCLE_CAPABILITY = "msg_lifecycle_v1";
+const UNHANDLED_MESSAGE = "Claude Code went idle without handling this message. It wasn't run; send it again if it's still needed.";
+const DROPPED_MESSAGE = "Claude Code dropped this message before starting it. It wasn't run; send it again if it's still needed.";
+
 /** 线程元数据里记 SuDuo 说明的键（续接时监督器带回来）。 */
 export const THREAD_INSTRUCTIONS_KEY = "suDuoInstructions";
 
@@ -115,6 +120,8 @@ export interface ClaudeRuntimeOptions {
   backgroundIdleMaxMs?: number;
   /** Claude 说开始干活后等模型回话多久，过了就不再占住回合（默认 20 秒；测试缩短）。 */
   agentReserveMs?: number;
+  /** Claude 说空闲之后，它确认收到的消息多久还没开始就算没被处理（默认 10 秒；测试缩短）。 */
+  unhandledGraceMs?: number;
   /** 回合刚结束时 Claude 可能还没把起好的名字写进会话记录：隔多久再读一次（默认 2.5 秒，最多读 4 次）。 */
   titlePollMs?: number;
   /**
@@ -197,9 +204,30 @@ interface ClaudeSession {
   skillReadRoots: string[];
   /** 查询正在启动（同一会话只启动一条，并发的回合等它）。 */
   starting: Promise<InputQueue> | null;
-  /** 正在跑的回合；Claude 一次只跑一个，后来的排在 queued 里（SuDuo 侧本来也会排队）。 */
+  /**
+   * 正在跑的回合。回合进行中又来的消息有两条路（见 startTurn）：能直接交的立刻推给 Claude、记在 handed 里，
+   * 由它决定并进当前回合还是接着作为下一轮；不能直接交的排在 queued 里，等当前回合结束再发。
+   */
   activeTurnId: string | null;
   queued: QueuedTurn[];
+  /** 当前查询报的能力（system/init 的 capabilities）；查询没了就清空。 */
+  capabilities: Set<string>;
+  /** 已经推给 Claude、还没着落的消息，按交出的先后。没有回合在跑时一定为空（回合收口时第一条接成下一轮）。 */
+  handed: QueuedTurn[];
+  /** 并进当前回合的消息 uuid：带着它们的帧、result 也算当前回合的。回合收口时清空。 */
+  joined: Set<string>;
+  /** 当前回合是从 handed 接过来的，Claude 还没开始它（消息在它手里排着）。 */
+  awaitingStart: QueuedTurn | null;
+  /** 当前回合的消息还没推出去（在套用档位、等查询启动）：这时不往前插别的消息。 */
+  sending: boolean;
+  /** 我们正在撤回的消息：Claude 报它取消时按「被停掉」记，不按「没被处理」记。 */
+  withdrawing: Set<string>;
+  /** 要停、却没法按条撤回的消息（SDK 没有这个方法）：它真的开始时立刻中断。 */
+  stopOnStart: Set<string>;
+  /** 正在收回的消息（换档后要等当前回合结束再发）：Claude 报它取消时不给终态，它回到 queued 里照常发。 */
+  reclaiming: Set<string>;
+  /** Claude 说空闲了、接过来的那一轮却还没开始：到点还没动静就按「没被处理」收口（watchUnhandled）。 */
+  unhandledTimer: NodeJS.Timeout | null;
   approvals: Map<string, PendingApproval>;
   /** 最近一次 claude 的错误输出（启动失败时给出原因）。 */
   stderr: string[];
@@ -234,10 +262,20 @@ interface ClaudeSession {
 /** 档位与模型在回合真正开始时才生效（不改正在跑的回合，与 Codex 按回合下发一致）。 */
 interface QueuedTurn {
   turnId: string;
+  /** 发送时的 clientTurnId：归属证据（userMessage 条目）里带回去。 */
+  clientTurnId: string;
   message: SDKUserMessage;
   approvalMode: RuntimeApprovalMode;
   model: string | null | undefined;
   effort: string | null | undefined;
+  /** 可以并进正在跑的回合（StartTurnInput.mayJoinRunningTurn）。 */
+  mayJoin: boolean;
+  /** Claude 确认收到了（消息状态 queued）：之后它空闲了却没开始这条，才算没被处理。 */
+  acknowledged?: true;
+  /** 查询没了之后已经在新查询里重推过一次（只重推一次）。 */
+  resent?: true;
+  /** 从 Claude 手里收回来的（它在那条查询里已经作废）：发出时换一条新的查询，不在同一条查询里把同一个 ID 再推一次。 */
+  freshQuery?: true;
 }
 
 /**
@@ -257,6 +295,8 @@ export class ClaudeRuntime implements AgentRuntime {
   private readonly instanceId = randomUUID().slice(0, 8);
   private ordinal = 0;
   private sdkPromise: Promise<ClaudeSdk> | null = null;
+  /** 本机服务在退出：关查询时不再把没着落的消息重推到新查询里。 */
+  private closing = false;
 
   constructor(private readonly options: ClaudeRuntimeOptions) {}
 
@@ -289,6 +329,15 @@ export class ClaudeRuntime implements AgentRuntime {
       starting: null,
       activeTurnId: null,
       queued: [],
+      capabilities: new Set(),
+      handed: [],
+      joined: new Set(),
+      awaitingStart: null,
+      sending: false,
+      withdrawing: new Set(),
+      stopOnStart: new Set(),
+      reclaiming: new Set(),
+      unhandledTimer: null,
       approvals: new Map(),
       stderr: [],
       idleTimer: null,
@@ -331,18 +380,52 @@ export class ClaudeRuntime implements AgentRuntime {
     const turnId = randomUUID();
     const turn: QueuedTurn = {
       turnId,
+      clientTurnId: input.clientTurnId,
       // 消息带上回合 ID：Claude 回这条消息的帧和 result 会带回它（user_message_uuid），据此认 result 是不是这个回合的。
       message: { type: "user", message: { role: "user", content: await contentBlocks(input.input) }, parent_tool_use_id: null, uuid: turnId },
       approvalMode: input.approvalMode,
       model: input.model,
       effort: input.reasoningEffort,
+      mayJoin: input.mayJoinRunningTurn === true,
     };
     if (session.activeTurnId === null) {
       this.dispatch(session, turn);
+    } else if (this.canHandOver(session, turn)) {
+      // 回合进行中直接发来的消息：立刻交给 Claude。它在工具轮之间取走就并进当前回合，来不及就接着作为下一轮
+      // （2026-12-12 实测，Claude Code 2.1.337）；着落按它报的消息状态认（onLifecycle），这里不替它决定。
+      // 回执里的回合 ID 和 Codex 一样可能不会出现（并入时），归属以 userMessage 证据为准。
+      session.handed.push(turn);
+      session.input?.push(turn.message);
+      this.log({ event: "claude.message_handed", sessionId: session.sessionId, turnId, activeTurnId: session.activeTurnId });
     } else {
       session.queued.push(turn);
     }
     return { turnRef: { threadId: session.threadId, turnId: turn.turnId }, acceptedAt: Date.now() };
+  }
+
+  /**
+   * 回合进行中来的这条消息能不能直接交给 Claude。不能的照旧排在 queued 里、等当前回合结束再发：
+   * 不是人直接发的或要单独成轮；查询不在或正在启动；这个版本的 claude 不报消息状态（认不出着落）；
+   * Claude 刚说要自己接着干、还没报出回合；前面已经有在等的（保持先后）；当前回合自己的消息还没推出去；
+   * 或这条带着只能在回合开始时套用的变化（档位、接入、Skill 集合、模型、推理强度）。
+   */
+  private canHandOver(session: ClaudeSession, turn: QueuedTurn): boolean {
+    if (!turn.mayJoin) return false;
+    if (session.query === null || session.input === null || session.starting !== null) return false;
+    if (!session.capabilities.has(MESSAGE_LIFECYCLE_CAPABILITY)) return false;
+    if (session.agentTurn && !session.agentAnnounced) return false;
+    if (session.queued.length > 0 || session.sending) return false;
+    if (turn.approvalMode !== session.approvalMode || !this.fitsQuery(session, turn)) return false;
+    if (turn.model !== undefined && turn.model !== session.model) return false;
+    if (turn.effort !== undefined && turn.effort !== session.effort) return false;
+    return true;
+  }
+
+  /** 活着的查询就是这条消息该用的那一条：档位、接入、Skill 集合都对得上，不用重启（这些只能在查询启动时定）。 */
+  private fitsQuery(session: ClaudeSession, turn: QueuedTurn): boolean {
+    if (session.queryMode === null || !sameQueryShape(session.queryMode, turn.approvalMode)) return false;
+    if (session.querySkills !== skillSetFingerprint(session.skills)) return false;
+    return session.queryAccess === (this.options.launch?.(turn.approvalMode === "readonly")?.fingerprint ?? "");
   }
 
   async setApprovalMode(input: { threadRef: ThreadRef; approvalMode: RuntimeApprovalMode }): Promise<void> {
@@ -350,6 +433,12 @@ export class ClaudeRuntime implements AgentRuntime {
     if (session === undefined || session.approvalMode === input.approvalMode) return;
     session.approvalMode = input.approvalMode;
     for (const queued of session.queued) queued.approvalMode = input.approvalMode;
+    for (const handed of session.handed) handed.approvalMode = input.approvalMode;
+    // 接成了当前回合、Claude 还没开始的那条：万一查询没了要重发，也按新档位来。
+    if (session.awaitingStart !== null) session.awaitingStart.approvalMode = input.approvalMode;
+    // 换档只在回合开始时生效（每一档的查询启动方式都不同）：已经交给 Claude、还没被取走的消息先收回来，等当前回合
+    // 结束后在新档位的查询里发（原来排在 queued 里就是这样）；不收回的话，它可能被并进还按旧档位跑着的这一轮。
+    await this.reclaimHanded(session);
     // 不提前改写 session.queryMode（下一回合 applyTurnSettings 据此判断是否要按新沙箱/bypass 形态重启查询），
     // 也不调失败会强关查询的 this.control；当前回合内的实时放行/拒写由 canUseTool 读取最新 session.approvalMode 裁决。
     if (
@@ -404,14 +493,32 @@ export class ClaudeRuntime implements AgentRuntime {
     const session = this.sessionOf(input.threadRef);
     if (session.activeTurnId !== input.turnId) {
       const queued = session.queued.find((entry) => entry.turnId === input.turnId);
-      if (queued === undefined) {
+      if (queued !== undefined) {
+        // 排队中的回合：拿掉，并给它一个终态（账本里已有这条消息）。
+        session.queued = session.queued.filter((entry) => entry !== queued);
+        this.emitRaw(session, { type: "turn.interrupted", payload: { threadId: session.threadId, turn: { id: queued.turnId, status: "interrupted", error: null } } });
+        return;
+      }
+      if (!session.handed.some((entry) => entry.turnId === input.turnId)) {
         // 不认识的回合（已结束，或本机服务重启前的回合）：按「已经停了」报，中断服务据此补终态。
         throw new Error("no active turn " + input.turnId);
       }
-      // 排队中的回合：拿掉，并给它一个终态（账本里已有这条消息）。
-      session.queued = session.queued.filter((entry) => entry !== queued);
-      this.emitRaw(session, { type: "turn.interrupted", payload: { threadId: session.threadId, turn: { id: queued.turnId, status: "interrupted", error: null } } });
-      return;
+      // 已经交给 Claude、还在它那儿排着：只撤回这一条，不动正在跑的回合。
+      const outcome = await this.withdraw(session, input.turnId);
+      if (outcome === "withdrawn") {
+        this.dropHanded(session, input.turnId, true);
+        return;
+      }
+      if (session.activeTurnId !== input.turnId) {
+        if (outcome === "unsupported" && session.handed.some((entry) => entry.turnId === input.turnId)) {
+          session.stopOnStart.add(input.turnId);
+          return;
+        }
+        // 没撤回来、也没接成当前回合：它被并进了正在跑的那一轮，归那一轮了；按不认识的回合报，
+        // 随后的归属证据会把这条消息对到真正的回合上。
+        throw new Error("no active turn " + input.turnId);
+      }
+      // 等撤回的工夫它被接成了当前回合：按正在跑的回合停（下面）。
     }
     session.translator.markInterruptRequested();
     if (session.query === null) {
@@ -419,7 +526,97 @@ export class ClaudeRuntime implements AgentRuntime {
       this.finishTurn(session, session.translator.abortTurn("interrupted before the query started"));
       return;
     }
-    await session.query.interrupt();
+    if (session.awaitingStart?.turnId === input.turnId) {
+      // 接成了当前回合、Claude 还没开始它：撤回这条消息就停住了；撤不回（刚被取走）再按正在跑的回合中断。
+      const outcome = await this.withdraw(session, input.turnId);
+      if (outcome === "withdrawn") {
+        this.dropHanded(session, input.turnId, true);
+        return;
+      }
+      if (session.activeTurnId !== input.turnId) return;
+      if (outcome === "unsupported" && session.awaitingStart?.turnId === input.turnId) {
+        // 没法按条撤回、它又还没开始：这时中断打不到它，记下来，它真的开始时立刻中断。
+        session.stopOnStart.add(input.turnId);
+        return;
+      }
+    }
+    // 只停当前这一轮：交给 Claude、还没被取走的消息不一并取消，它接着作为下一轮（需求 R4，与原来排在 queued 里的表现一致）。
+    await session.query?.interrupt();
+  }
+
+  /** 按 uuid 撤回一条还在 Claude 那儿排着的消息（SDK 的 cancelAsyncMessage，公开类型里没有声明）。 */
+  private async withdraw(session: ClaudeSession, uuid: string): Promise<"withdrawn" | "taken" | "unsupported"> {
+    const query = session.query as (Query & { cancelAsyncMessage?: (messageUuid: string) => Promise<boolean> }) | null;
+    if (query === null || typeof query.cancelAsyncMessage !== "function") return "unsupported";
+    session.withdrawing.add(uuid);
+    try {
+      return (await query.cancelAsyncMessage(uuid)) === true ? "withdrawn" : "taken";
+    } catch (error) {
+      // 调用本身出错（这个版本不认这条请求，或查询正在关）：说不清撤没撤掉，按「没法按条撤回」走——
+      // 调用方记「开始就停」，而不是当成已被取走、去中断一条还没开始的消息（中断打不到它）。
+      this.log({ event: "claude.withdraw_failed", sessionId: session.sessionId, message: messageOf(error) });
+      return "unsupported";
+    } finally {
+      session.withdrawing.delete(uuid);
+    }
+  }
+
+  /**
+   * 把已经交给 Claude、还没被取走的消息收回来，放回 queued 队首（保持先后），等当前回合结束后照常发出。
+   * 撤不回的（正被并进当前回合，或没法按条撤回）留在 handed：回合收口时 finishTurn 发现设置对不上，会关掉查询把它们收回。
+   */
+  private async reclaimHanded(session: ClaudeSession): Promise<void> {
+    const reclaimed: QueuedTurn[] = [];
+    for (const turn of [...session.handed]) {
+      session.reclaiming.add(turn.turnId);
+      let outcome: "withdrawn" | "taken" | "unsupported";
+      try {
+        outcome = await this.withdraw(session, turn.turnId);
+      } finally {
+        session.reclaiming.delete(turn.turnId);
+      }
+      if (outcome === "unsupported") break;
+      if (outcome !== "withdrawn") continue;
+      turn.freshQuery = true;
+      const index = session.handed.indexOf(turn);
+      if (index >= 0) {
+        session.handed.splice(index, 1);
+        reclaimed.push(turn);
+      } else if (session.awaitingStart === turn && session.activeTurnId === turn.turnId) {
+        // 等撤回的工夫它被接成了当前回合，而 Claude 那边已经撤掉：重发一次（不重复报开始）。
+        this.dispatch(session, turn, true);
+      }
+    }
+    if (reclaimed.length > 0) {
+      session.queued.unshift(...reclaimed);
+      this.log({ event: "claude.handed_reclaimed", sessionId: session.sessionId, reason: "approval_mode", count: reclaimed.length });
+    }
+  }
+
+  /**
+   * 交给 Claude 的一条消息不会被处理了（我们撤回的，或它自己取消的）：给它一个终态。已经不在它手里排着的
+   * （并入了、开始了、之前处理过）不动，返回 false。
+   */
+  private dropHanded(session: ClaudeSession, uuid: string, requested: boolean): boolean {
+    if (session.awaitingStart?.turnId === uuid && session.activeTurnId === uuid) {
+      if (requested) session.translator.markInterruptRequested();
+      this.finishTurn(session, session.translator.abortTurn(DROPPED_MESSAGE));
+      return true;
+    }
+    const index = session.handed.findIndex((entry) => entry.turnId === uuid);
+    if (index < 0) return false;
+    const [turn] = session.handed.splice(index, 1);
+    session.stopOnStart.delete(uuid);
+    if (requested || turn === undefined) {
+      // 人撤回的：和「排在 queued 里被拿掉」同一种终态。
+      this.emitRaw(session, { type: "turn.interrupted", payload: { threadId: session.threadId, turn: { id: uuid, status: "interrupted", error: null } } });
+      return true;
+    }
+    // Claude 自己取消的：先把这条消息对到它自己的回合上（界面据此把失败说明挂在这条消息上、「重试」找得到它），再报失败。
+    // 不经翻译器：它正记着当前回合。
+    this.emitRaw(session, { type: "item.completed", payload: { threadId: session.threadId, turnId: uuid, item: { type: "userMessage", id: "user:" + uuid, clientId: turn.clientTurnId, content: [] } } });
+    this.emitRaw(session, { type: "turn.completed", payload: { threadId: session.threadId, turn: { id: uuid, status: "failed", error: { message: DROPPED_MESSAGE } } } });
+    return true;
   }
 
   async stopBackgroundTasks(input: { sessionId: string; threadRef: ThreadRef }): Promise<void> {
@@ -444,12 +641,14 @@ export class ClaudeRuntime implements AgentRuntime {
 
   /** 关掉所有查询（本机服务退出时）。 */
   close(): void {
+    this.closing = true;
     for (const session of this.sessions.values()) {
       this.closeQuery(session);
     }
   }
 
-  private dispatch(session: ClaudeSession, turn: QueuedTurn): void {
+  /** resend：这一轮已经报过开始（从 handed 接过来的），查询没了，在新查询里把它的消息重推一次。 */
+  private dispatch(session: ClaudeSession, turn: QueuedTurn, resend = false): void {
     if (session.idleTimer !== null) {
       clearTimeout(session.idleTimer);
       session.idleTimer = null;
@@ -457,15 +656,147 @@ export class ClaudeRuntime implements AgentRuntime {
     const turnId = turn.turnId;
     session.activeTurnId = turnId;
     session.turnSeen = false;
-    this.emit(session, session.translator.beginTurn(turnId));
+    session.awaitingStart = null;
+    session.sending = true;
+    if (!resend) this.emit(session, [...session.translator.beginTurn(turnId), session.translator.userMessage(turnId, turn.clientTurnId)]);
     void (async () => {
       await this.applyTurnSettings(session, turn);
       const input = await this.ensureQuery(session);
-      if (session.activeTurnId === turnId) input.push(turn.message);
+      if (session.activeTurnId !== turnId) return;
+      input.push(turn.message);
+      session.sending = false;
     })().catch((error: unknown) => {
       if (session.activeTurnId !== turnId) return;
       this.finishTurn(session, session.translator.abortTurn(this.startFailure(session, error)));
     });
+  }
+
+  /**
+   * 上一回合收口时还在 Claude 手里排着的消息：它接着就会被当作下一轮（实测），所以这一刻就接成当前回合、报开始，
+   * 账本里的次序和原来「排在 queued 里、收口后立刻发出」一样。消息已经在 Claude 手里，不再推、也不套用设置。
+   */
+  private adopt(session: ClaudeSession, turn: QueuedTurn): void {
+    if (session.idleTimer !== null) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    session.activeTurnId = turn.turnId;
+    session.turnSeen = false;
+    session.awaitingStart = turn;
+    this.emit(session, [...session.translator.beginTurn(turn.turnId), session.translator.userMessage(turn.turnId, turn.clientTurnId)]);
+  }
+
+  /** 接过来的这一轮真的开始了（Claude 报了取走，或已经见到带它 ID 的帧）。 */
+  private pickedUp(session: ClaudeSession): void {
+    const turn = session.awaitingStart;
+    if (turn === null) return;
+    session.awaitingStart = null;
+    this.clearUnhandled(session);
+    if (!session.stopOnStart.delete(turn.turnId)) return;
+    session.translator.markInterruptRequested();
+    void session.query?.interrupt().catch((error: unknown) => this.log({ event: "claude.interrupt_failed", message: messageOf(error) }));
+  }
+
+  /**
+   * 交出去的一条消息被 Claude 取走、并进了当前回合：在当前回合上报一条归属证据（界面据此标「已并入当前工作」，
+   * 委派、回合整理据此认它属于哪一轮）。不在 handed 里的（别的消息、已经处理过的）不动。
+   */
+  private joinHanded(session: ClaudeSession, uuid: string): void {
+    const index = session.handed.findIndex((entry) => entry.turnId === uuid);
+    if (index < 0 || session.activeTurnId === null) return;
+    const [turn] = session.handed.splice(index, 1);
+    if (turn === undefined) return;
+    session.joined.add(uuid);
+    session.stopOnStart.delete(uuid);
+    this.log({ event: "claude.message_joined", sessionId: session.sessionId, turnId: uuid, activeTurnId: session.activeTurnId });
+    this.emit(session, [session.translator.userMessage(uuid, turn.clientTurnId)]);
+  }
+
+  /** Claude 报的消息状态（command_lifecycle：queued → started → completed，或 cancelled）；只管我们交出去的那些。 */
+  private onLifecycle(session: ClaudeSession, message: unknown): void {
+    if (message === null || typeof message !== "object") return;
+    const m = message as Record<string, unknown>;
+    const uuid = m["command_uuid"];
+    if (m["type"] !== "command_lifecycle" || typeof uuid !== "string") return;
+    if (m["state"] === "queued") {
+      const turn = session.awaitingStart?.turnId === uuid ? session.awaitingStart : session.handed.find((entry) => entry.turnId === uuid);
+      if (turn !== undefined) turn.acknowledged = true;
+    } else if (m["state"] === "started") {
+      // 取走时还有回合在跑 = 并进了那一轮；它自己就是接过来的当前回合 = 真的开始了。
+      if (session.awaitingStart?.turnId === uuid) this.pickedUp(session);
+      else this.joinHanded(session, uuid);
+    } else if (m["state"] === "cancelled") {
+      // 我们自己收回的（换档后等当前回合结束再发）：不是终态，reclaimHanded 把它放回 queued。
+      if (session.reclaiming.has(uuid)) return;
+      this.dropHanded(session, uuid, session.withdrawing.has(uuid));
+    }
+  }
+
+  /**
+   * Claude 说空闲了，接过来的这一轮却还没开始：等一小会儿，还没动静就是它没有处理这条——如实收口，不自动重发（需求 R6）。
+   * 不当场下结论：这次空闲可能是它取走消息之前报的（或正是它让上一轮收口的那一次），随后就会开始。
+   * 还没确认收到的（没报过 queued）不算：说不清它拿没拿到。
+   */
+  private watchUnhandled(session: ClaudeSession): void {
+    this.clearUnhandled(session);
+    if (session.awaitingStart === null) return;
+    session.unhandledTimer = setTimeout(() => {
+      session.unhandledTimer = null;
+      while (session.awaitingStart?.acknowledged === true) {
+        this.log({ event: "claude.message_unhandled", sessionId: session.sessionId, turnId: session.awaitingStart.turnId });
+        this.finishTurn(session, session.translator.abortTurn(UNHANDLED_MESSAGE));
+      }
+    }, this.options.unhandledGraceMs ?? 10_000);
+    session.unhandledTimer.unref?.();
+  }
+
+  private clearUnhandled(session: ClaudeSession): void {
+    if (session.unhandledTimer !== null) clearTimeout(session.unhandledTimer);
+    session.unhandledTimer = null;
+  }
+
+  /**
+   * 查询没了（我们关的，或进程自己退出）：交给它、还没着落的消息收回来，之后在新查询里按原顺序发出（需求 R5）。
+   * 返回要立刻重推的那一轮：从 handed 接成了当前回合、Claude 还没碰它的（只重推一次）。已经并入的随当前回合一起收口。
+   */
+  private recoverHanded(session: ClaudeSession): QueuedTurn | null {
+    session.capabilities = new Set();
+    this.clearUnhandled(session);
+    if (session.handed.length > 0) {
+      const back = session.handed;
+      session.handed = [];
+      const keep: QueuedTurn[] = [];
+      for (const turn of back) {
+        if (session.stopOnStart.delete(turn.turnId)) {
+          // 人已经点了停止、它还没开始：不再发，按停止给终态。
+          this.emitRaw(session, { type: "turn.interrupted", payload: { threadId: session.threadId, turn: { id: turn.turnId, status: "interrupted", error: null } } });
+        } else {
+          keep.push(turn);
+        }
+      }
+      session.queued.unshift(...keep);
+    }
+    const waiting = session.awaitingStart;
+    session.awaitingStart = null;
+    if (waiting === null || session.activeTurnId !== waiting.turnId || waiting.resent === true || this.closing) return null;
+    waiting.resent = true;
+    return waiting;
+  }
+
+  /**
+   * 查询没了之后给交出去的消息一个交代（recoverHanded），并处理接过来还没开始的那一轮：人已经点了停止的按停止收口，
+   * 否则在新查询里重发一次。返回 true = 当前回合已经有了交代（重发了，或收口了）。
+   */
+  private afterQueryGone(session: ClaudeSession): boolean {
+    const waiting = this.recoverHanded(session);
+    if (waiting === null) return false;
+    if (session.stopOnStart.delete(waiting.turnId)) {
+      session.translator.markInterruptRequested();
+      this.finishTurn(session, session.translator.abortTurn("interrupted before it started"));
+    } else {
+      this.dispatch(session, waiting, true);
+    }
+    return true;
   }
 
   /** 回合开始时让查询用上这个回合的档位与模型（跨只读、完全访问要重启查询，续接不丢历史）。 */
@@ -475,8 +806,15 @@ export class ClaudeRuntime implements AgentRuntime {
     if (modelChanged) session.model = turn.model;
     const effortChanged = turn.effort !== undefined && turn.effort !== session.effort;
     if (effortChanged) session.effort = turn.effort;
+    const fresh = turn.freshQuery === true;
+    delete turn.freshQuery;
     const live = session.query;
     if (live === null || session.queryMode === null) return;
+    // 从 Claude 手里收回来的消息：它在这条查询里已经作废，换一条新的再发（续接不丢历史）。
+    if (fresh) {
+      this.closeQuery(session);
+      return;
+    }
     // 本会话启用的 Skill 集合变了（续接时重新组装过，C1-3）：重启查询（续接不丢历史），用上新的插件目录。
     if (session.querySkills !== skillSetFingerprint(session.skills)) {
       this.closeQuery(session);
@@ -517,9 +855,26 @@ export class ClaudeRuntime implements AgentRuntime {
     session.activeTurnId = null;
     session.agentTurn = false;
     session.agentAnnounced = false;
+    session.joined.clear();
+    session.awaitingStart = null;
+    session.sending = false;
+    this.clearUnhandled(session);
     if (session.reserveTimer !== null) clearTimeout(session.reserveTimer);
     session.reserveTimer = null;
     this.emitBackgroundState(session);
+    // 先接 Claude 手里排着的（它会先跑这些），都没有了再发 SuDuo 这边排着的。
+    const handed = session.handed[0];
+    if (handed !== undefined) {
+      if (this.fitsQuery(session, handed)) {
+        session.handed.shift();
+        this.adopt(session, handed);
+        return;
+      }
+      // 交出之后档位、接入或 Skill 变了（只能在查询启动时定）：不能让它在旧的查询里跑。关掉这条查询，
+      // Claude 手里排着的随之作废、收回到 queued（recoverHanded），下面照常按新设置在新查询里发。
+      this.log({ event: "claude.handed_reclaimed", sessionId: session.sessionId, reason: "settings_changed", count: session.handed.length });
+      this.closeQuery(session);
+    }
     const next = session.queued.shift();
     if (next !== undefined) {
       this.dispatch(session, next);
@@ -754,6 +1109,7 @@ export class ClaudeRuntime implements AgentRuntime {
     session.query = query;
     session.input = input;
     session.connectionId = connectionId;
+    session.capabilities = new Set();
     session.queryMode = session.approvalMode;
     session.queryAccess = launch?.fingerprint ?? "";
     session.querySkills = skillSetFingerprint(session.skills);
@@ -782,6 +1138,8 @@ export class ClaudeRuntime implements AgentRuntime {
     try {
       for await (const message of query) {
         if (session.connectionId !== connectionId) break;
+        noteCapabilities(session.capabilities, message);
+        this.onLifecycle(session, message);
         const tasksChanged = this.trackBackground(session, message);
         if (tasksChanged) this.emitBackgroundState(session);
         // 没有回合在跑、Claude 却说开始干活了（后台任务结束后自动继续）：先占住一个回合，模型真开始回话时报出去，
@@ -792,15 +1150,21 @@ export class ClaudeRuntime implements AgentRuntime {
           if (startsAgentWork(message)) this.announceAgentTurn(session);
           else if (isMainThread(message)) this.extendReserve(session);
         }
-        if (session.activeTurnId !== null && replyStamps(message).includes(session.activeTurnId)) session.turnSeen = true;
+        const stamps = replyStamps(message);
+        // 并进当前回合的消息带回来的帧也算这个回合的（几条消息被 Claude 合成一轮时，帧上带的是最后一条的 uuid）。
+        const mine = (id: string) => id === session.activeTurnId || session.joined.has(id);
+        if (session.activeTurnId !== null && stamps.some(mine)) session.turnSeen = true;
+        if (session.awaitingStart !== null && stamps.includes(session.awaitingStart.turnId)) this.pickedUp(session);
         const isResult = (message as { type?: unknown }).type === "result";
-        if (isResult && session.activeTurnId !== null && !session.agentTurn && !answersTurn(message, session.activeTurnId)) {
+        if (isResult && session.activeTurnId !== null && !session.agentTurn && !answersTurn(message, mine)) {
           // 不是这个回合的 result（Claude 自己那段的：后台任务的通知，或续接时补报的已结束任务）：这个回合不收口，用量照记。
           session.historyExpected = true;
           this.log({ event: "claude.foreign_result", sessionId: session.sessionId, turnId: session.activeTurnId, origin: originKind(message) ?? null });
           this.emit(session, session.translator.foreignResult(message));
           continue;
         }
+        // 以 result 的名单为准：名单里有、消息状态却没报取走的，也按并入记（证据要发在这一轮的终态之前）。
+        if (isResult) for (const id of stamps) this.joinHanded(session, id);
         const events = session.translator.translate(message);
         if (isResult) {
           // Claude 真跑完了一个回合：它自己的会话记录已经写下（启动失败、开跑前中断走 abortTurn，不算）。
@@ -816,6 +1180,9 @@ export class ClaudeRuntime implements AgentRuntime {
           // 闲着时后台任务有增减：重新计时（有任务按上限，没了按闲置）。
           if (session.activeTurnId === null && tasksChanged) this.scheduleIdle(session);
         }
+        // Claude 说空闲了、接过来的那一轮却还没开始：过一会儿还没动静才算它没处理（watchUnhandled）；它又动起来就不算。
+        if (isSessionIdle(message)) this.watchUnhandled(session);
+        else if (isSessionRunning(message)) this.clearUnhandled(session);
       }
     } catch (error) {
       failure = error;
@@ -832,7 +1199,7 @@ export class ClaudeRuntime implements AgentRuntime {
     }
     this.emitRaw(session, { type: "runtime.connection-closed", payload: { connectionId } });
     this.backgroundEnded(session);
-    if (session.activeTurnId !== null) {
+    if (!this.afterQueryGone(session) && session.activeTurnId !== null) {
       this.finishTurn(session, session.translator.abortTurn(this.startFailure(session, failure ?? new Error("Claude Code exited"))));
     }
   }
@@ -1074,6 +1441,7 @@ export class ClaudeRuntime implements AgentRuntime {
     session.input = null;
     query?.close();
     this.releaseSkillPlugin(session);
+    this.afterQueryGone(session);
   }
 
   /** 进程没了（我们关的或它自己退出）而它起的后台任务还在记着：它们一起结束了，在时间线上说一声；清空记录。 */
@@ -1589,11 +1957,20 @@ function originKind(message: unknown): string | undefined {
  * 都没有（老版本 CLI）按是——和以前一样。2026-10-23 实测：续接时 Claude 先为被杀掉的后台任务补报一个空 result（origin
  * task-notification，不带 uuid），之前被当成刚发的消息的回合收口，真正的回复成了没有回合的条目。
  */
-function answersTurn(message: unknown, turnId: string): boolean {
+function answersTurn(message: unknown, mine: (id: string) => boolean): boolean {
   const stamps = replyStamps(message);
-  if (stamps.length > 0) return stamps.includes(turnId);
+  if (stamps.length > 0) return stamps.some(mine);
   const kind = originKind(message);
   return kind === undefined || kind === "human";
+}
+
+/** system/init 报的能力（Claude 让调用方按能力名判断，而不是比版本号）：整份替换。 */
+function noteCapabilities(capabilities: Set<string>, message: unknown): void {
+  if (message === null || typeof message !== "object") return;
+  const m = message as Record<string, unknown>;
+  if (m["type"] !== "system" || m["subtype"] !== "init" || !Array.isArray(m["capabilities"])) return;
+  capabilities.clear();
+  for (const name of m["capabilities"]) if (typeof name === "string") capabilities.add(name);
 }
 
 /** SDK 的 session_state_changed running：Claude 开始了一段工作（我们发的消息，或它自己接着做）。 */

@@ -125,7 +125,7 @@ export const shell = {
       },
       composer: {
         title: "会话输入框",
-        send: "发送（运行中会并入这一轮）",
+        send: "发送（运行中也会立刻发出）",
         newLine: "换行",
         queue: "运行中：排到这一轮之后",
         recall: "输入框为空时取回上一条",

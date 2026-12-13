@@ -223,6 +223,11 @@ export function Composer(props: {
   onOpenAttachment?(relativePath: string): void;
   /** 覆盖默认占位提示（如空闲成员空状态）。 */
   placeholder?: string;
+  /**
+   * 这个 Agent 能不能在回合进行中接收消息（能力 active_turn_guidance）。运行中的提示据此如实写：能的写「来得及就并入这一轮」，
+   * 不能的写「排在这一轮之后」。不传按能处理（老版本本机服务不带 Agent 信息）。
+   */
+  joinsRunningTurn?: boolean;
   /** 手机档下方「模型 · 档位」摘要行与打开设置面板的回调（由宿主 SessionRuntime 组装）。 */
   mobileSettings?: {
     summary: string;
@@ -1633,9 +1638,13 @@ export function Composer(props: {
               : selectedSkill
                 ? copy.placeholder.withSkill(selectedSkill.name)
                 : queueActive
-                  ? touch
-                    ? copy.placeholder.runningTouch
-                    : copy.placeholder.running
+                  ? props.joinsRunningTurn === false
+                    ? touch
+                      ? copy.placeholder.runningAfterTouch
+                      : copy.placeholder.runningAfter
+                    : touch
+                      ? copy.placeholder.runningTouch
+                      : copy.placeholder.running
                   : copy.placeholder.default
           }
         />

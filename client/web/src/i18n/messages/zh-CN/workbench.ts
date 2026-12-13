@@ -7,8 +7,12 @@ export const workbench = {
     placeholder: {
       default: "描述要交给 Agent 的工作；/ 选 skill，@ 引用会话或文件",
       withSkill: (skill: string) => `已选 ${skill}，补充说明后发送…`,
-      running: "正在工作：Enter 并入这一轮，Tab 排到之后",
-      runningTouch: "正在工作：点发送并入这一轮，点排队排到之后",
+      /** Agent 能在回合进行中接收消息（Codex、Claude Code）：现在就交给它，并不并入由它定，不承诺一定并入。 */
+      running: "正在工作：Enter 交给 Agent（来得及就并入这一轮），Tab 排到之后",
+      runningTouch: "正在工作：点发送交给 Agent（来得及就并入这一轮），点排队排到之后",
+      /** Agent 一次只跑一轮、中途不接收消息：发出去也是排在这一轮之后。 */
+      runningAfter: "正在工作：Enter 发出后排在这一轮之后，Tab 放进排队（可改、可撤）",
+      runningAfterTouch: "正在工作：点发送后排在这一轮之后，点排队可改、可撤",
     },
     /** 拖入、粘贴了不支持的文件时的兜底提示。 */
     imagesOnly: "目前仅支持常见文件与图片；可执行程序请勿直接作为附件发送。",

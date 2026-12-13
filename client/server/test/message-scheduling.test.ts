@@ -44,12 +44,15 @@ function setup(rebuild: (input: RebuildInput) => Promise<StartThreadResult | nul
   };
   const started: string[] = [];
   const modes: string[] = [];
+  /** 每次开回合带没带「可以并进正在跑的回合」。 */
+  const joins: boolean[] = [];
   let turnCount = 0;
   const runtimes = {
     get: () => ({
-      startTurn: async (input: { sessionId: string; approvalMode: string }) => {
+      startTurn: async (input: { sessionId: string; approvalMode: string; mayJoinRunningTurn?: boolean }) => {
         started.push(input.sessionId);
         modes.push(input.approvalMode);
+        joins.push(input.mayJoinRunningTurn === true);
         turnCount += 1;
         return { turnRef: { threadId: "thread-" + input.sessionId, turnId: "turn-" + String(turnCount) }, acceptedAt: 1 };
       },
@@ -79,7 +82,7 @@ function setup(rebuild: (input: RebuildInput) => Promise<StartThreadResult | nul
   };
   /** 让这个会话的上一轮停在「放行了、还在开」：这时再发的消息要排在后面（不限同时运行的数量后，只有这种情况会排队）。 */
   const hold = (sessionId: string) => scheduler.request({ sessionId, agentId: "codex", source: "user", label: "上一轮" });
-  return { newSession, send, started, modes, events, scheduler, flush, sessions, hold };
+  return { newSession, send, started, modes, joins, events, scheduler, flush, sessions, hold };
 }
 
 describe("续接失败重建线程后的提示", () => {
@@ -204,6 +207,19 @@ describe("发消息经本机调度", () => {
     expect(merged.queued).toBeUndefined();
     expect(context.started).toEqual([a.id, a.id]);
     expect(context.scheduler.snapshot().running).toHaveLength(1);
+  });
+
+  it("只有人在回合进行中直接发的那条带「可以并进正在跑的回合」：开回合的、排队后轮到的、单独成轮的都不带", async () => {
+    const context = setup();
+    const a = context.newSession("A", "claude-code");
+    await context.send(a.id, "one");
+    await context.send(a.id, "two");
+    expect(context.joins).toEqual([false, true]);
+    // 要求单独成轮的排队，轮到时不带
+    await context.send(a.id, "three", { separateTurn: true });
+    context.scheduler.turnEnded(a.id, "turn-1");
+    await context.flush();
+    expect(context.joins).toEqual([false, true, false]);
   });
 
   it("排队中被取消：不开回合，记 turn.dequeued", async () => {

@@ -113,7 +113,7 @@ function runState(overrides: Partial<ComposerRunState> = {}): ComposerRunState {
   };
 }
 
-function composer(input: { runState?: ComposerRunState; queue?: ComposerQueue } = {}) {
+function composer(input: { runState?: ComposerRunState; queue?: ComposerQueue; joinsRunningTurn?: boolean } = {}) {
   return (
     <Composer
       disabled={false}
@@ -127,6 +127,7 @@ function composer(input: { runState?: ComposerRunState; queue?: ComposerQueue } 
       usage={{ usedTokens: 50_000, contextWindow: 200_000, totalTokens: 50_000 }}
       {...(input.runState === undefined ? {} : { runState: input.runState })}
       {...(input.queue === undefined ? {} : { queue: input.queue })}
+      {...(input.joinsRunningTurn === undefined ? {} : { joinsRunningTurn: input.joinsRunningTurn })}
     />
   );
 }
@@ -148,8 +149,14 @@ describe("英文界面：会话输入框", () => {
   it("运行中：状态行、停止与排队；等你确认时按条数说", async () => {
     const node = await render(composer({ runState: runState(), queue: queueView() }));
     expect((q(node, "message-input") as HTMLTextAreaElement).placeholder).toBe(
-      "The agent is working: Enter adds to this turn, Tab queues for later",
+      "The agent is working: Enter hands it over now (it joins this turn if there's time), Tab queues for later",
     );
+    // 中途不接收消息的 Agent：不承诺并入
+    await rerender(composer({ runState: runState(), queue: queueView(), joinsRunningTurn: false }));
+    expect((q(node, "message-input") as HTMLTextAreaElement).placeholder).toBe(
+      "The agent is working: Enter sends it to run after this turn, Tab queues it (still editable)",
+    );
+    await rerender(composer({ runState: runState(), queue: queueView() }));
     expect(q(node, "run-status-line")?.textContent).toContain("The agent is working");
     expect(q(node, "run-status-step")?.textContent).toBe("Running");
     expect(q(node, "queue-message")?.textContent).toBe("Queue");
