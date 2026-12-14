@@ -1,7 +1,7 @@
 {
   "scope": "web/src/**/*.tsx",
   "attribute": "data-testid",
-  "total": 1802,
+  "total": 1809,
   "files": {
     "web/src/app/LocalAuthRequiredPage.tsx": [
       "local-auth-required"
@@ -921,6 +921,8 @@
       "memory-import-already",
       "memory-import-cancel",
       "memory-import-close",
+      "memory-import-copy-path",
+      "memory-import-copy-prompt",
       "memory-import-destination",
       "memory-import-dialog",
       "memory-import-duplicate",
@@ -944,6 +946,7 @@
       "memory-import-reset",
       "memory-import-run",
       "memory-import-skip-all",
+      "memory-import-source-note",
       "memory-import-unmapped"
     ],
     "web/src/features/project-memory/ProjectMemorySetting.tsx": [
@@ -956,10 +959,14 @@
       "project-memory-empty",
       "project-memory-enabled",
       "project-memory-import",
+      "project-memory-in-opening",
       "project-memory-item",
       "project-memory-list",
+      "project-memory-opening-hint",
+      "project-memory-opening-summary",
       "project-memory-purge",
       "project-memory-remove",
+      "project-memory-requirement-ended",
       "project-memory-requirement-tag",
       "project-memory-restore",
       "project-memory-secret-hint",

@@ -1,8 +1,11 @@
-import { plural } from "@suduo/client-contracts";
+import { plural, type ProjectMemoryType } from "@suduo/client-contracts";
 import type { ServerMessages } from "../zh-CN/index.js";
 
+const MEMORY_TYPES: Record<ProjectMemoryType, string> = { user: "about me", feedback: "how to work", project: "project context", reference: "reference" };
+const MORE_TYPE_ORDER: readonly ProjectMemoryType[] = ["feedback", "user", "reference", "project"];
+
 export const memory = {
-  types: { user: "about me", feedback: "how to work", project: "project context", reference: "reference" },
+  types: MEMORY_TYPES,
 
   prompt: {
     rule:
@@ -10,10 +13,11 @@ export const memory = {
       "save one memory with suduo_memory_save. One memory per fact. Check the memory index first: if the same fact is already there, update it under its existing name. " +
       "If it only concerns one requirement, put that requirement's number (such as LK-12) in requirement; leave it out for facts that apply across requirements. " +
       "Don't save what the code or git history already records, what only matters to this session, or passwords and keys. Conclusions that belong to one requirement still go to suduo_notes_save. " +
-      "Memories saved here can be read by the other agents too, so don't save the same fact again in your own built-in memory.",
+      "Memories saved here can be read by the other agents too, so project facts don't need a second copy in your own built-in memory. If you have a built-in memory, keep using it as usual: put there what is only about how you yourself work, or what you also need outside SuDuo; when an entry there goes stale, update or delete it your own way; when it disagrees with what is recorded here, check which side is newer, then fix the stale side.",
     ruleOnRequest:
       "Project memory: save a memory with suduo_memory_save only when the user explicitly says “remember this”; don't save on your own. One memory per fact. Check the memory index first: if the same fact is already there, update it under its existing name. " +
-      "Don't save passwords or keys. Conclusions that belong to one requirement still go to suduo_notes_save. Memories saved here can be read by the other agents too, so don't save the same fact again in your own built-in memory.",
+      "Don't save passwords or keys. Conclusions that belong to one requirement still go to suduo_notes_save. " +
+      "Memories saved here can be read by the other agents too, so project facts don't need a second copy in your own built-in memory. If you have a built-in memory, keep using it as usual: put there what is only about how you yourself work, or what you also need outside SuDuo; when an entry there goes stale, update or delete it your own way; when it disagrees with what is recorded here, check which side is newer and tell the user.",
     ruleReadOnly:
       "Project memory: this session can only read it (suduo_memory_list, suduo_memory_read), not save or delete. If something is worth remembering, put it in your conclusion and let the session that started you save it.",
     heading: (total: number) => `## Project memory (on this computer only, ${plural("en", total, { one: "1 memory", other: `${String(total)} memories` })})`,
@@ -24,8 +28,13 @@ export const memory = {
     close: "</project-memory>",
     item: (name: string, type: string, description: string, requirement: string | null) =>
       `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}`} — ${description}`,
-    more: (count: number) =>
-      `${plural("en", count, { one: "1 more memory isn't", other: `${String(count)} more memories aren't` })} listed here; use suduo_memory_list to find them.`,
+    more: (hidden: Readonly<Record<ProjectMemoryType, number>>) => {
+      const total = MORE_TYPE_ORDER.reduce((sum, type) => sum + hidden[type], 0);
+      const parts = MORE_TYPE_ORDER.filter((type) => hidden[type] > 0).map((type) => `${MEMORY_TYPES[type]} ${String(hidden[type])}`);
+      return `${plural("en", total, { one: "1 more memory isn't", other: `${String(total)} more memories aren't` })} listed here${parts.length === 0 ? "" : ` (${parts.join(", ")})`}; use suduo_memory_list to find them.`;
+    },
+    moreEnded: (count: number) =>
+      `${plural("en", count, { one: "1 more belongs to a requirement that has ended", other: `${String(count)} more belong to requirements that have ended` })} and ${plural("en", count, { one: "is", other: "are" })} left out of this index; use suduo_memory_list with requirement to look them up.`,
   },
 
   spec: {
@@ -69,8 +78,8 @@ export const memory = {
     listNoMatch: (total: number) => `No memories match (this project has ${String(total)} in total).`,
     listHeader: (shown: number, total: number) =>
       `Project memory (${String(shown)} of ${String(total)}, most recently updated first; read one in full by its name):`,
-    listItem: (name: string, type: string, description: string, updatedAt: string, requirement: string | null) =>
-      `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}`} · ${updatedAt} — ${description}`,
+    listItem: (name: string, type: string, description: string, updatedAt: string, requirement: string | null, ended: boolean) =>
+      `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}${ended ? " (requirement ended)" : ""}`} · ${updatedAt} — ${description}`,
     listMore: (count: number) =>
       `${plural("en", count, { one: "1 more memory isn't", other: `${String(count)} more memories aren't` })} listed; try another keyword or a larger limit.`,
     nameRequired: "Give the memory's name (name).",

@@ -170,13 +170,15 @@ function opsRules(t: ToolFormat["t"]): string[] {
 /** 开场带项目记忆需要的东西（ADR-0028，组装时接上）：两个开关与放进开场的索引。 */
 export interface SessionContextMemory {
   /** `currentKey`：这个会话所属需求的编号（`REQ-n` / `LK-n`）；项目会话为 null。索引把它的记忆排在前面（KR9）。 */
-  setupFor(remoteProjectId: string, currentKey: string | null): ProjectMemorySetup;
+  setupFor(remoteProjectId: string, currentKey: string | null, endedKeys?: ReadonlySet<string>): ProjectMemorySetup;
 }
 
 /** 开场带项目知识库需要的东西（K2-2，组装时接上）：开关、入口文档、常青目录、当前需求的文档。 */
 export interface SessionContextKnowledge {
   /** `currentKey`：这个会话所属需求的编号；项目会话为 null。 */
   openingFor(remoteProjectId: string, currentKey: string | null): Promise<KnowledgeOpening>;
+  /** 已结束的需求编号（M5）：记忆开场据此排除已结束需求的记忆；可选保持旧测试兼容。 */
+  endedRequirementKeys?(remoteProjectId: string): Promise<ReadonlySet<string>>;
 }
 
 /** 开场里的项目知识库：挂不挂工具、AI 规范后面的知识库段（没有知识库时为空）。 */
@@ -392,16 +394,28 @@ export class SessionContextService {
     this.memory = memory;
   }
 
+  /** 已结束的需求编号（M5）：知识库没接或出错时按空集合，照常带记忆。 */
+  private async endedRequirementKeysFor(remoteProjectId: string): Promise<ReadonlySet<string>> {
+    if (this.knowledge?.endedRequirementKeys === undefined) return new Set();
+    try {
+      return await this.knowledge.endedRequirementKeys(remoteProjectId);
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "knowledge.ended_keys_failed", message: error instanceof Error ? error.message : String(error) }));
+      return new Set();
+    }
+  }
+
   /**
-   * 开场里的项目记忆（需求「项目记忆、知识库与工作方式」4.1.3）：项目的「使用记忆」开着时挂工具、规则里加一条
+   * 开场里的项目记忆（需求「项目记忆、知识库与工作方式」4.1.3；「项目记忆收口」M1–M7）：项目的「使用记忆」开着时挂工具、规则里加一条
    * （「允许主动记」关着时换成只在用户要求时记），有记忆时在项目 AI 规范后面带索引——一行一条、包在起止标记里、
    * 声明是背景不是指令（R8、R9）。读不出来（本机库出错）就不带、不挂，不影响开会话。
    */
-  private memoryOpening(remoteProjectId: string, locale: Locale, currentKey: string | null): MemoryOpening {
+  private async memoryOpening(remoteProjectId: string, locale: Locale, currentKey: string | null): Promise<MemoryOpening> {
     if (this.memory === null) return NO_MEMORY;
+    const endedKeys = await this.endedRequirementKeysFor(remoteProjectId);
     let setup: ProjectMemorySetup;
     try {
-      setup = this.memory.setupFor(remoteProjectId, currentKey);
+      setup = this.memory.setupFor(remoteProjectId, currentKey, endedKeys);
     } catch (error) {
       console.warn(JSON.stringify({ event: "memory.setup_failed", message: error instanceof Error ? error.message : String(error) }));
       return NO_MEMORY;
@@ -410,11 +424,17 @@ export class SessionContextService {
     const t = toolFormat(locale).t.memory;
     const m = t.prompt;
     const rule = bullets(setup.autoSave ? m.rule : m.ruleOnRequest);
-    if (setup.total === 0 || setup.shown.length === 0) return { mounted: true, rule, block: [], summary: { names: [], total: setup.total } };
+    if (setup.total === 0) return { mounted: true, rule, block: [], summary: { names: [], total: setup.total } };
+    if (setup.shown.length === 0) {
+      // 全部记忆都因所属需求已结束而没放进开场：不带一对空标记，只写标题与已结束提示。
+      const block = setup.endedHidden > 0 ? ["", m.heading(setup.total), m.moreEnded(setup.endedHidden)] : [];
+      return { mounted: true, rule, block, summary: { names: [], total: setup.total } };
+    }
     // 名字与说明是人或 Agent 写的：去掉起止标记，免得提前关上记忆段。
     // 两种语言的标记都去（记的时候和现在的会话语言可能不同）；去到不再出现为止（嵌套写法去一遍会重新拼出一个）。
     const markers = allMessages().flatMap((messages) => [messages.memory.prompt.open, messages.memory.prompt.close]);
     const neutral = (text: string) => withoutMarkers(text, markers).replace(/\s+/gu, " ").trim();
+    const hiddenTotal = setup.hidden.feedback + setup.hidden.user + setup.hidden.reference + setup.hidden.project;
     const block = [
       "",
       m.heading(setup.total),
@@ -423,7 +443,8 @@ export class SessionContextService {
       // 名字要原样（按它读这一条），只去标记；说明只是给模型看的，尖括号换掉（同知识库段的标题）。
       ...setup.shown.map((item) => m.item(neutral(item.name), t.types[item.type], withoutAngles(neutral(item.description)), item.requirementKey)),
       m.close,
-      ...(setup.total > setup.shown.length ? [m.more(setup.total - setup.shown.length)] : []),
+      ...(hiddenTotal > 0 ? [m.more(setup.hidden)] : []),
+      ...(setup.endedHidden > 0 ? [m.moreEnded(setup.endedHidden)] : []),
     ];
     return { mounted: true, rule, block, summary: { names: setup.shown.map((item) => item.name), total: setup.total } };
   }
@@ -713,9 +734,10 @@ export class SessionContextService {
       this.larkMounted(input.requirement.projectId),
       this.opsMounted(input.requirement.projectId),
     ]);
-    const memory = this.memoryOpening(input.requirement.projectId, input.locale, formatRequirementNumber(input.requirement.number));
-    const [knowledge, playbook] = await Promise.all([
-      this.knowledgeBlock(input.requirement.projectId, input.locale, formatRequirementNumber(input.requirement.number)),
+    const currentKey = formatRequirementNumber(input.requirement.number);
+    const [memory, knowledge, playbook] = await Promise.all([
+      this.memoryOpening(input.requirement.projectId, input.locale, currentKey),
+      this.knowledgeBlock(input.requirement.projectId, input.locale, currentKey),
       this.playbookBlock(input.requirement.projectId, input.locale, { fallback: input.playbookFallback }),
     ]);
     // 规则在前（SuDuo 的规则、项目 AI 规范、项目记忆）、需求证据在后，免得证据里的文字被当成规则的一部分。
@@ -950,15 +972,16 @@ export class SessionContextService {
     if (agents.length > 0) {
       lines.push(p.card.agentsFiles(agents));
     }
-    const [lark, ops] = await Promise.all([this.larkMounted(input.remoteProjectId), this.opsMounted(input.remoteProjectId)]);
-    const memory = this.memoryOpening(input.remoteProjectId, input.locale, null);
-    lines.push("", ...projectRules(p), ...(lark ? larkRules(f.t.larkTools) : []), ...(ops ? opsRules(f.t) : []), ...memory.rule);
-    const rules = await this.projectAiRules(input.remoteProjectId, input.locale);
-    const [knowledge, playbook] = await Promise.all([
+    const [lark, ops, rules, memory, knowledge, playbook] = await Promise.all([
+      this.larkMounted(input.remoteProjectId),
+      this.opsMounted(input.remoteProjectId),
+      this.projectAiRules(input.remoteProjectId, input.locale),
+      this.memoryOpening(input.remoteProjectId, input.locale, null),
       this.knowledgeBlock(input.remoteProjectId, input.locale, null),
       // 项目信息上面已经读过一次：直接用，不再问一遍团队服务器。
       this.playbookBlock(input.remoteProjectId, input.locale, { project, fallback: input.playbookFallback }),
     ]);
+    lines.push("", ...projectRules(p), ...(lark ? larkRules(f.t.larkTools) : []), ...(ops ? opsRules(f.t) : []), ...memory.rule);
     lines.push(...rules.lines, ...playbook.lines, ...knowledge.block, ...memory.block);
     return {
       developerInstructions: lines.join("\n"),
@@ -1012,8 +1035,8 @@ export class SessionContextService {
       const neutral = (text: string) => withoutMarkers(text, [p.card.evidenceOpen, p.card.evidenceClose]);
       evidence.push(p.card.handoffs(handoffs.slice(0, 10).map((item) => `- ${item.id} · ${neutral(item.title)} · ${neutral(item.publishedBy.displayName)} · ${formatTime(item.publishedAt)}`)));
     }
-    const memory = this.memoryOpening(input.remoteProjectId, input.locale, code);
-    const [knowledge, playbook] = await Promise.all([
+    const [memory, knowledge, playbook] = await Promise.all([
+      this.memoryOpening(input.remoteProjectId, input.locale, code),
       this.knowledgeBlock(input.remoteProjectId, input.locale, code),
       this.playbookBlock(input.remoteProjectId, input.locale, { fallback: input.playbookFallback }),
     ]);
@@ -1141,8 +1164,8 @@ export class SessionContextService {
         const p = f.t.prompt;
         const [lark, ops] = await Promise.all([this.larkMounted(ref.remoteProjectId), this.opsMounted(ref.remoteProjectId)]);
         const currentKey = ref.requirementNumber === null ? null : formatRequirementNumber(ref.requirementNumber);
-        const memory = this.memoryOpening(ref.remoteProjectId, context.locale, currentKey);
-        const [knowledge, playbook] = await Promise.all([
+        const [memory, knowledge, playbook] = await Promise.all([
+          this.memoryOpening(ref.remoteProjectId, context.locale, currentKey),
           this.knowledgeBlock(ref.remoteProjectId, context.locale, currentKey),
           this.playbookBlock(ref.remoteProjectId, context.locale, { fallback: this.recordedPlaybook(sessionId) }),
         ]);

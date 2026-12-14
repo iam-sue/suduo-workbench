@@ -281,6 +281,23 @@ export class ProjectKnowledgeService {
   }
 
   /**
+   * 已结束的需求编号（M5，口径同 KR6 `endedRequirements`）：这条需求的需求文档全部写成已结束才算。
+   * 知识库没启用、项目没关联本机目录、找不到知识库目录或清点出错时返回空集合，不抛。
+   */
+  async endedRequirementKeys(projectId: string): Promise<ReadonlySet<string>> {
+    try {
+      const settings = this.settings(projectId);
+      if (!settings.enabled) return new Set();
+      const location = await this.locate(projectId, settings.docsPath);
+      if (location.docsDir === null) return new Set();
+      const { endedRequirements } = await this.scanner.scan(location.docsDir, settings.docsPath);
+      return endedRequirements;
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
    * 搜知识库（K2-2，KS3–KS5）：关键字按空白拆成词，不分大小写，按章节匹配。所有词都在同一节里才算命中；
    * 一节都没有时退到「出现任一个词」（`partial`）。缺省范围是没结束、没归档的文档；`scope: "all"` 全搜；
    * `requirementKey` 只看那条需求的（含已结束）；`type` 只看那种类型。当前需求的文档排在最前面（KS3），其余按相关程度。

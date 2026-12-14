@@ -19,7 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { MemoryEditDialog, type MemoryEditTarget } from "./MemoryEditDialog.js";
 import { MemoryImportDialog } from "./MemoryImportDialog.js";
-import { memorySourceLabel } from "./logic.js";
+import { endedRequirementKeySet, isRequirementEnded, memoryOpeningSummary, memorySourceLabel, openingShownIdSet } from "./logic.js";
 import { projectMemoryKeys, projectMemoryQuery } from "./queries.js";
 
 /**
@@ -88,6 +88,9 @@ export function ProjectMemorySetting({ projectId, onLeave }: { projectId: string
   };
 
   const data = memory.data;
+  const openingSummary = data === undefined ? null : memoryOpeningSummary(data);
+  const shownIds = data === undefined ? new Set<string>() : openingShownIdSet(data);
+  const endedKeys = data === undefined ? new Set<string>() : endedRequirementKeySet(data.endedRequirementKeys);
   return (
     <section className="flex max-h-[calc(100dvh-320px)] flex-col gap-3 overflow-y-auto pr-1 max-md:max-h-none max-md:overflow-visible max-md:pr-0" data-testid="project-memory">
       <div className="flex flex-col gap-0.5">
@@ -138,6 +141,20 @@ export function ProjectMemorySetting({ projectId, onLeave }: { projectId: string
               {text.add}
             </Button>
           </div>
+          {openingSummary === null ? null : (
+            <div className="flex flex-col gap-0.5">
+              <p className="m-0 text-caption text-muted-foreground" title={text.opening.summaryTitle} data-testid="project-memory-opening-summary">
+                {openingSummary.allShown
+                  ? text.opening.summaryAll(openingSummary.total)
+                  : text.opening.summaryPartial(openingSummary.shown, openingSummary.rest, openingSummary.endedHidden)}
+              </p>
+              {openingSummary.stableHidden > 0 ? (
+                <p className="m-0 text-caption text-subtle-foreground" data-testid="project-memory-opening-hint">
+                  {text.opening.stableHint(openingSummary.stableHidden)}
+                </p>
+              ) : null}
+            </div>
+          )}
           {data.items.length === 0 ? (
             <p className="m-0 rounded-md border border-dashed border-border px-3 py-6 text-center text-small text-muted-foreground" data-testid="project-memory-empty">
               {data.settings.enabled ? text.empty : text.emptyDisabled}
@@ -189,6 +206,17 @@ export function ProjectMemorySetting({ projectId, onLeave }: { projectId: string
                   <p className="m-0 flex flex-wrap items-center gap-x-2 text-caption text-subtle-foreground">
                     <MemorySource item={item} onOpenSession={openSession} />
                     <span>{text.updatedAt(formatRelativeTime(item.updatedAt))}</span>
+                    {/* 开场与需求状态放在这一行（能换行）：放标题那行，窄屏上几个标记会把名字挤没。 */}
+                    {shownIds.has(item.id) ? (
+                      <span title={text.opening.inOpeningTitle} data-testid="project-memory-in-opening">
+                        {text.opening.inOpening}
+                      </span>
+                    ) : null}
+                    {item.requirementKey !== null && isRequirementEnded(item.requirementKey, endedKeys) ? (
+                      <span title={text.opening.requirementEndedTitle(item.requirementKey)} data-testid="project-memory-requirement-ended">
+                        {text.opening.requirementEnded}
+                      </span>
+                    ) : null}
                   </p>
                   {item.secretHits > 0 ? (
                     <p className="m-0 flex items-center gap-1.5 text-caption text-warning" data-testid="project-memory-secret-hint">

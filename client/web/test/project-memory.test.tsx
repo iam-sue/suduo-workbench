@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectMemoryDto, ProjectMemoryResponse } from "@suduo/client-contracts";
+import type { ProjectMemoryDto, ProjectMemoryOpeningDto, ProjectMemoryResponse } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
   getProjectMemory: vi.fn(),
@@ -47,7 +47,17 @@ vi.stubGlobal(
 
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { dynamicToolTitle } from "../src/event-projection/suduo-tools.js";
-import { EMPTY_MEMORY_DRAFT, memoryDraftErrors, memoryLength, memorySourceLabel, sameMemoryDraft } from "../src/features/project-memory/logic.js";
+import {
+  EMPTY_MEMORY_DRAFT,
+  endedRequirementKeySet,
+  isRequirementEnded,
+  memoryDraftErrors,
+  memoryLength,
+  memoryOpeningSummary,
+  memorySourceLabel,
+  openingShownIdSet,
+  sameMemoryDraft,
+} from "../src/features/project-memory/logic.js";
 import { ProjectMemorySetting } from "../src/features/project-memory/ProjectMemorySetting.js";
 import { applyLocalePreference } from "../src/i18n/locale.js";
 import { messagesFor } from "../src/i18n/messages/index.js";
@@ -77,8 +87,21 @@ function item(overrides: Partial<ProjectMemoryDto> = {}): ProjectMemoryDto {
   };
 }
 
+function emptyOpening(overrides: Partial<ProjectMemoryOpeningDto> = {}): ProjectMemoryOpeningDto {
+  return {
+    shownIds: [],
+    hidden: { user: 0, feedback: 0, project: 0, reference: 0 },
+    endedHidden: 0,
+    stableHidden: 0,
+    ...overrides,
+  };
+}
+
 function overview(overrides: Partial<ProjectMemoryResponse> = {}): ProjectMemoryResponse {
-  return { settings: { enabled: true, autoSave: true }, items: [item()], deleted: [], ...overrides };
+  const settings = overrides.settings ?? { enabled: true, autoSave: true };
+  const items = overrides.items ?? [item()];
+  const opening = overrides.opening ?? emptyOpening({ shownIds: settings.enabled ? items.map((entry) => entry.id) : [] });
+  return { settings, items, deleted: [], opening, endedRequirementKeys: [], ...overrides };
 }
 
 let root: Root | null = null;
@@ -166,6 +189,45 @@ describe("表单逻辑", () => {
     expect(memorySourceLabel({ kind: "user" }, zh.source)).toBe("我写的");
     expect(memorySourceLabel({ kind: "agent", sessionId: "s1", sessionTitle: "修复附件上传", agentId: "claude-code" }, zh.source)).toBe("Claude Code · 修复附件上传");
     expect(memorySourceLabel({ kind: "agent", sessionId: null, sessionTitle: null, agentId: null }, zh.source)).toBe("Codex · 会话已删除");
+  });
+
+  it("开场汇总、进开场集合与需求已结束判断", () => {
+    const items = [item({ id: "m1" }), item({ id: "m2" }), item({ id: "m3", requirementKey: "LK-12" })];
+    // 关着或空列表：不显示汇总，进开场集合为空。
+    expect(memoryOpeningSummary(overview({ settings: { enabled: false, autoSave: true }, items, opening: emptyOpening({ shownIds: ["m1"] }) }))).toBeNull();
+    expect(openingShownIdSet(overview({ settings: { enabled: false, autoSave: true }, items, opening: emptyOpening({ shownIds: ["m1"] }) })).size).toBe(0);
+    expect(memoryOpeningSummary(overview({ items: [], opening: emptyOpening() }))).toBeNull();
+
+    // 全部进开场。
+    expect(memoryOpeningSummary(overview({ items, opening: emptyOpening({ shownIds: ["m1", "m2", "m3"] }) }))).toEqual({
+      total: 3,
+      shown: 3,
+      rest: 0,
+      endedHidden: 0,
+      stableHidden: 0,
+      allShown: true,
+    });
+
+    // 部分进开场（含已结束需求与超额稳定类）。
+    const partial = overview({
+      items,
+      opening: emptyOpening({ shownIds: ["m1"], endedHidden: 1, stableHidden: 1 }),
+      endedRequirementKeys: ["LK-12"],
+    });
+    expect(memoryOpeningSummary(partial)).toEqual({
+      total: 3,
+      shown: 1,
+      rest: 2,
+      endedHidden: 1,
+      stableHidden: 1,
+      allShown: false,
+    });
+    expect([...openingShownIdSet(partial)]).toEqual(["m1"]);
+
+    const ended = endedRequirementKeySet(["LK-12"]);
+    expect(isRequirementEnded("LK-12", ended)).toBe(true);
+    expect(isRequirementEnded("REQ-3", ended)).toBe(false);
+    expect(isRequirementEnded(null, ended)).toBe(false);
   });
 });
 
@@ -354,5 +416,135 @@ describe("项目设置 › 记忆", () => {
     const confirm = Array.from(document.querySelectorAll("button")).filter((button) => button.textContent === zh.deleted.purgeConfirm).at(-1);
     await click(confirm);
     expect(apiMocks.deleteProjectMemory).toHaveBeenLastCalledWith("p1", "m3", { purge: true });
+  });
+
+  it("开场汇总：全部进开场、部分进开场、含已结束需求；关着或为空时不显示；超额稳定类给提示", async () => {
+    const m1 = item({ id: "m1", name: "部署步骤", type: "reference" });
+    const m2 = item({ id: "m2", name: "分页约定", type: "project", requirementKey: "LK-12" });
+    const m3 = item({ id: "m3", name: "进行中的事", type: "project", requirementKey: "REQ-3" });
+    const deleted = item({ id: "m4", name: "已删条目", requirementKey: "LK-12", deletedAt: NOW - 60_000 });
+
+    // 1. 全部进开场，stableHidden = 0：汇总显示全部，不显示超额提示。
+    apiMocks.getProjectMemory.mockResolvedValue(overview({ items: [m1, m2], opening: emptyOpening({ shownIds: ["m1", "m2"] }) }));
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe("新开的会话开场会带上全部 2 条的名字与说明。");
+    expect($("project-memory-opening-summary")?.getAttribute("title")).toBe(zh.opening.summaryTitle);
+    expect($("project-memory-opening-hint")).toBeNull();
+    expect($$("project-memory-in-opening")).toHaveLength(2);
+    await act(async () => root?.unmount());
+
+    // 2. 部分进开场（无已结束需求、stableHidden = 0）。
+    apiMocks.getProjectMemory.mockResolvedValue(overview({ items: [m1, m2, m3], opening: emptyOpening({ shownIds: ["m1"] }) }));
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe("新开的会话开场带 1 条，另有 2 条只能搜到。");
+    expect($("project-memory-opening-hint")).toBeNull();
+    await act(async () => root?.unmount());
+
+    // 3. 部分进开场（含已结束需求 + stableHidden > 0 + 条目标记 + 已删除不带标记）。
+    apiMocks.getProjectMemory.mockResolvedValue(
+      overview({
+        items: [m1, m2, m3],
+        deleted: [deleted],
+        opening: emptyOpening({ shownIds: ["m1"], endedHidden: 1, stableHidden: 2 }),
+        endedRequirementKeys: ["LK-12"],
+      }),
+    );
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe("新开的会话开场带 1 条，另有 2 条只能搜到。其中 1 条属于已结束的需求。");
+    expect($("project-memory-opening-hint")?.textContent).toBe(
+      "有 2 条长期有效的记忆（做法、关于我、资料指引）进不了开场：稳定的资料指引可以写进知识库文档，必须遵守的做法可以写进项目 AI 规范。",
+    );
+    const rows = $$("project-memory-item");
+    expect($("project-memory-in-opening", rows[0]!)?.textContent).toBe("开场里带");
+    expect($("project-memory-in-opening", rows[0]!)?.getAttribute("title")).toBe(zh.opening.inOpeningTitle);
+    expect($("project-memory-requirement-ended", rows[0]!)).toBeNull();
+    expect($("project-memory-in-opening", rows[1]!)).toBeNull();
+    expect($("project-memory-requirement-ended", rows[1]!)?.textContent).toBe("需求已结束");
+    expect($("project-memory-requirement-ended", rows[1]!)?.getAttribute("title")).toBe("需求 LK-12 已结束：这条不再进会话开场，仍然搜得到");
+    expect($("project-memory-in-opening", rows[2]!)).toBeNull();
+    expect($("project-memory-requirement-ended", rows[2]!)).toBeNull();
+
+    // 已删除列表不加任何开场或已结束标记。
+    await click($("project-memory-deleted-toggle"));
+    const deletedRow = $("project-memory-deleted-item")!;
+    expect($("project-memory-in-opening", deletedRow)).toBeNull();
+    expect($("project-memory-requirement-ended", deletedRow)).toBeNull();
+    await act(async () => root?.unmount());
+
+    // 4. 「使用记忆」关着（即使有条目）或没有记忆时：汇总和提示都不显示。
+    apiMocks.getProjectMemory.mockResolvedValue(
+      overview({
+        settings: { enabled: false, autoSave: true },
+        items: [m1],
+        opening: emptyOpening({ shownIds: [], stableHidden: 1 }),
+      }),
+    );
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")).toBeNull();
+    expect($("project-memory-opening-hint")).toBeNull();
+    expect($("project-memory-in-opening")).toBeNull();
+    await act(async () => root?.unmount());
+
+    apiMocks.getProjectMemory.mockResolvedValue(overview({ items: [], opening: emptyOpening() }));
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")).toBeNull();
+    expect($("project-memory-opening-hint")).toBeNull();
+  });
+
+  it("英文界面：开场汇总单复数、提示句与条目标记", async () => {
+    applyLocalePreference("en");
+    const en = messagesFor("en").projectMemory.opening;
+    const m1 = item({ id: "m1", name: "Deploy steps" });
+    const m2 = item({ id: "m2", name: "Old work", requirementKey: "LK-12" });
+    const m3 = item({ id: "m3", name: "Another old", requirementKey: "LK-13" });
+
+    // 1 条全部进开场。
+    apiMocks.getProjectMemory.mockResolvedValue(overview({ items: [m1], opening: emptyOpening({ shownIds: ["m1"] }) }));
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe("New sessions open with the 1 memory listed.");
+    expect($("project-memory-opening-summary")?.getAttribute("title")).toBe(en.summaryTitle);
+    expect($("project-memory-in-opening")?.textContent).toBe("In opening");
+    expect($("project-memory-in-opening")?.getAttribute("title")).toBe("New project sessions open with this memory's name and description");
+    await act(async () => root?.unmount());
+
+    // 多条全部进开场。
+    apiMocks.getProjectMemory.mockResolvedValue(overview({ items: [m1, m2], opening: emptyOpening({ shownIds: ["m1", "m2"] }) }));
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe("New sessions open with all 2 memories listed.");
+    await act(async () => root?.unmount());
+
+    // 部分进开场 + 1 条已结束需求 + 多条超额稳定类。
+    apiMocks.getProjectMemory.mockResolvedValue(
+      overview({
+        items: [m1, m2, m3],
+        opening: emptyOpening({ shownIds: ["m1"], endedHidden: 1, stableHidden: 2 }),
+        endedRequirementKeys: ["LK-12"],
+      }),
+    );
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe(
+      "New sessions open with 1 listed; 2 more can only be found by search. 1 of them belongs to a requirement that has ended.",
+    );
+    expect($("project-memory-opening-hint")?.textContent).toBe(
+      "2 long-lived memories (how to work, about me, reference) don't fit into the opening: move stable references into knowledge base docs, and rules that must be followed into the project AI rules.",
+    );
+    expect($("project-memory-requirement-ended")?.textContent).toBe("Requirement ended");
+    expect($("project-memory-requirement-ended")?.getAttribute("title")).toBe(
+      "Requirement LK-12 has ended: this memory is left out of session openings but can still be found",
+    );
+    await act(async () => root?.unmount());
+
+    // 2 条已结束需求（复数）。
+    apiMocks.getProjectMemory.mockResolvedValue(
+      overview({
+        items: [m1, m2, m3],
+        opening: emptyOpening({ shownIds: ["m1"], endedHidden: 2, stableHidden: 0 }),
+        endedRequirementKeys: ["LK-12", "LK-13"],
+      }),
+    );
+    await render(<ProjectMemorySetting projectId="p1" />);
+    expect($("project-memory-opening-summary")?.textContent).toBe(
+      "New sessions open with 1 listed; 2 more can only be found by search. 2 of them belong to requirements that have ended.",
+    );
   });
 });

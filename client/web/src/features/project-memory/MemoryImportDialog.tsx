@@ -7,19 +7,21 @@ import {
   type MemoryImportResponse,
 } from "@suduo/client-contracts";
 import { useQuery } from "@tanstack/react-query";
+import { CopyIcon } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client.js";
 import { classifyFailure } from "../../feedback/classify.js";
 import { FormDialog, InlineError } from "../../feedback/components/index.js";
 import type { Failure } from "../../feedback/types.js";
 import { useT } from "../../i18n/provider.js";
+import { showMessage } from "../../ui/message.js";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
-import { importAllowed, importChoiceError, importChoicesOf, importCounts, importRequestOf, importSummaryOf, type ImportChoice } from "./logic.js";
+import { hasImportedIntoSuDuo, importAllowed, importChoiceError, importChoicesOf, importCounts, importRequestOf, importSummaryOf, type ImportChoice } from "./logic.js";
 import { projectMemoryKeys } from "./queries.js";
 
 type Filter = "all" | MemoryImportDestination;
@@ -116,7 +118,7 @@ export function MemoryImportDialog({
     <FormDialog open={open} onOpenChange={changeOpen} title={outcome === null ? text.title : text.done.title} description={outcome === null ? text.description : undefined} hasUnsavedChanges={dirty} size="lg">
       <div className="flex flex-col gap-3" data-testid="memory-import-dialog">
         {outcome !== null ? (
-          <ImportOutcome outcome={outcome} onClose={() => onOpenChange(false)} />
+          <ImportOutcome outcome={outcome} directory={data?.directory ?? null} onClose={() => onOpenChange(false)} />
         ) : data === undefined && !preview.isError ? (
           <p className="m-0 flex items-center gap-2 text-small text-subtle-foreground">
             <Spinner size="sm" />
@@ -296,16 +298,30 @@ function ImportRow({ item, choice, onChange }: { item: MemoryImportCandidateDto;
 const NOTE_FILES_SHOWN = 6;
 
 /** 导入之后：各种结果各几条、笔记写到了哪些文件；没成的逐条给文件名与原因。 */
-function ImportOutcome({ outcome, onClose }: { outcome: MemoryImportResponse; onClose(): void }) {
+function ImportOutcome({ outcome, directory, onClose }: { outcome: MemoryImportResponse; directory: string | null; onClose(): void }) {
   const t = useT();
   const text = t.projectMemory.import.done;
   const summary = importSummaryOf(outcome.results);
   const memory = summary.created + summary.updated + summary.unchanged;
   const notes = summary.appended + summary.already;
+  const imported = hasImportedIntoSuDuo(outcome.results);
   // 笔记写到了哪些文件（相对项目目录）：人要知道东西去了哪。
   // 成了、但有话要告诉人的（追加的那一刻笔记刚被别处改过）。
   const notices = outcome.results.filter((result) => result.outcome !== "failed" && result.reason !== null);
   const noteFiles = [...new Set(outcome.results.flatMap((result) => (result.destination === "notes" && result.outcome !== "failed" && result.target !== null ? [result.target] : [])))];
+
+  const copy = (value: string) => {
+    const clipboard = navigator.clipboard;
+    if (clipboard === undefined) {
+      showMessage(text.sourceNote.copyFailed, "warning");
+      return;
+    }
+    void clipboard
+      .writeText(value)
+      .then(() => showMessage(text.sourceNote.copied, "success"))
+      .catch(() => showMessage(text.sourceNote.copyFailed, "warning"));
+  };
+
   return (
     <div className="flex flex-col gap-3" data-testid="memory-import-outcome">
       <div className="flex flex-col gap-1 text-small">
@@ -321,7 +337,7 @@ function ImportOutcome({ outcome, onClose }: { outcome: MemoryImportResponse; on
             {noteFiles.length > NOTE_FILES_SHOWN ? <li className="text-caption text-subtle-foreground">{text.moreFiles(noteFiles.length - NOTE_FILES_SHOWN)}</li> : null}
           </ul>
         )}
-        {memory + notes === 0 ? <p className="m-0 text-muted-foreground">{text.nothing}</p> : null}
+        {!imported ? <p className="m-0 text-muted-foreground">{text.nothing}</p> : null}
       </div>
       {notices.length === 0 ? null : (
         <ul className="m-0 flex max-h-32 list-none flex-col gap-0.5 overflow-y-auto p-0" data-testid="memory-import-notices">
@@ -344,6 +360,28 @@ function ImportOutcome({ outcome, onClose }: { outcome: MemoryImportResponse; on
           </ul>
         </div>
       )}
+      {imported ? (
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 px-3 py-2.5" data-testid="memory-import-source-note">
+          <p className="m-0 text-small text-foreground">{text.sourceNote.stillThere}</p>
+          {directory === null ? null : (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 font-mono text-caption break-all text-subtle-foreground">{text.sourceNote.sourceFolder(directory)}</span>
+              <Button type="button" size="sm" variant="secondary" onClick={() => copy(directory)} data-testid="memory-import-copy-path">
+                <CopyIcon />
+                {text.sourceNote.copyPath}
+              </Button>
+            </div>
+          )}
+          <p className="m-0 text-caption text-muted-foreground">{text.sourceNote.guide}</p>
+          <div className="flex items-start gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+            <p className="m-0 min-w-0 flex-1 select-text text-caption text-foreground">{text.sourceNote.prompt}</p>
+            <Button type="button" size="sm" variant="secondary" className="shrink-0" onClick={() => copy(text.sourceNote.prompt)} data-testid="memory-import-copy-prompt">
+              <CopyIcon />
+              {text.sourceNote.copyPrompt}
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex items-center">
         <span className="flex-1" />
         <Button type="button" onClick={onClose} data-testid="memory-import-close">

@@ -3,8 +3,10 @@ import {
   normalizeRequirementKey,
   type MemoryImportCandidateDto,
   type MemoryImportDestination,
+  type MemoryImportOutcome,
   type MemoryImportRequest,
   type MemoryImportResultDto,
+  type ProjectMemoryResponse,
   type ProjectMemorySourceDto,
   type ProjectMemoryType,
   type SaveProjectMemoryRequest,
@@ -141,4 +143,52 @@ export function importSummaryOf(results: readonly MemoryImportResultDto[]): {
     already: count("already"),
     failed: results.filter((result) => result.outcome === "failed"),
   };
+}
+
+/** 真的进了 SuDuo（或本来就在里面）的结果种类（需求「项目记忆收口」4.3）。 */
+const IMPORTED_INTO_SUDUO_OUTCOMES: ReadonlySet<MemoryImportOutcome> = new Set(["created", "updated", "unchanged", "appended", "already"]);
+
+/** 导入结果里是否至少有一条真的进了 SuDuo：全失败或全跳过返回 false。 */
+export function hasImportedIntoSuDuo(results: readonly MemoryImportResultDto[]): boolean {
+  return results.some((result) => IMPORTED_INTO_SUDUO_OUTCOMES.has(result.outcome));
+}
+
+/** 记忆列表上方开场汇总所需的数字；「使用记忆」关着或没有在用记忆时为 null（不显示）。 */
+export interface MemoryOpeningSummary {
+  total: number;
+  shown: number;
+  rest: number;
+  endedHidden: number;
+  stableHidden: number;
+  allShown: boolean;
+}
+
+export function memoryOpeningSummary(data: Pick<ProjectMemoryResponse, "settings" | "items" | "opening">): MemoryOpeningSummary | null {
+  if (!data.settings.enabled || data.items.length === 0) return null;
+  const total = data.items.length;
+  const shown = data.opening.shownIds.length;
+  const rest = Math.max(0, total - shown);
+  return {
+    total,
+    shown,
+    rest,
+    endedHidden: data.opening.endedHidden,
+    stableHidden: data.opening.stableHidden,
+    allShown: rest === 0,
+  };
+}
+
+/** 会进项目会话开场的条目 id 集合（「使用记忆」关着时为空）。 */
+export function openingShownIdSet(data: Pick<ProjectMemoryResponse, "settings" | "opening">): ReadonlySet<string> {
+  return new Set(data.settings.enabled ? data.opening.shownIds : []);
+}
+
+/** 已结束的需求编号集合。 */
+export function endedRequirementKeySet(endedRequirementKeys: readonly string[]): ReadonlySet<string> {
+  return new Set(endedRequirementKeys);
+}
+
+/** 这条记忆所属的需求是否已结束（不带标签返回 false）。 */
+export function isRequirementEnded(requirementKey: string | null, endedKeys: ReadonlySet<string>): boolean {
+  return requirementKey !== null && endedKeys.has(requirementKey);
 }

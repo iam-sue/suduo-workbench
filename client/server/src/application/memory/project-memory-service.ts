@@ -20,20 +20,27 @@ import type { SessionRepository } from "../../infrastructure/db/repositories/ses
 import { ApiError } from "../api-error.js";
 import { scanSecrets } from "../collab/secret-scan.js";
 
-/** 开场索引里的一条（名字、类型、一行说明、需求标签）。 */
+/** 开场索引里的一条（id、名字、类型、一行说明、需求标签）。 */
 export interface ProjectMemoryIndexItem {
+  id: string;
   name: string;
   type: ProjectMemoryType;
   description: string;
   requirementKey: string | null;
 }
 
-/** 开会话时要的东西（R8、R10）：两个开关、在用的总数、放进开场的那些（最近更新的在前，受条数与字数上限）。 */
+/** 开会话时要的东西（R8、R10、M1–M5）：两个开关、在用的总数、放进开场的那些，以及没进开场的各类计数。 */
 export interface ProjectMemorySetup {
   enabled: boolean;
   autoSave: boolean;
   total: number;
   shown: ProjectMemoryIndexItem[];
+  /** 没进开场的条数，按类型分；不含因所属需求已结束而排除的。 */
+  hidden: Record<ProjectMemoryType, number>;
+  /** 因所属需求已结束而不进开场的条数。 */
+  endedHidden: number;
+  /** 没带需求标签的稳定类（feedback、user、reference）里没进开场的条数。 */
+  stableHidden: number;
 }
 
 /**
@@ -65,38 +72,138 @@ export class ProjectMemoryService {
     });
   }
 
-  /** 项目设置「记忆」要的全部：开关、在用的、已删除的。 */
-  overview(projectId: string): ProjectMemoryResponse {
+  /** 项目设置「记忆」要的全部：开关、在用的、已删除的、项目会话口径的开场索引，以及已结束的需求编号。 */
+  overview(projectId: string, endedKeys: ReadonlySet<string> = new Set()): ProjectMemoryResponse {
+    const settings = this.settings(projectId);
+    const setup = this.setupFor(projectId, null, endedKeys);
     return {
-      settings: this.settings(projectId),
+      settings,
       items: this.deps.memories.listLive(projectId).map((record) => this.toDto(record)),
       deleted: this.deps.memories.listDeleted(projectId).map((record) => this.toDto(record)),
+      opening: {
+        shownIds: setup.shown.map((item) => item.id),
+        hidden: setup.hidden,
+        endedHidden: setup.endedHidden,
+        stableHidden: setup.stableHidden,
+      },
+      // 知识库的「已结束」里还有需求文档自己的 id（不是编号形状的）：它们对不上任何记忆标签，不带给界面。
+      endedRequirementKeys: [...endedKeys].filter((key) => normalizeRequirementKey(key) !== null).sort(),
     };
   }
 
   /**
-   * 开会话时用（同步读本机库）。关着时不带条目。`currentKey` 是这个会话所属需求的编号（项目会话没有）：
-   * 索引的顺序是 当前需求的 → 没带需求标签的 → 别的需求的，各段内最近更新的在前（KR9），再套条数与字数上限（R8）。
+   * 开会话时用（同步读本机库）。关着时不带条目。`currentKey` 是这个会话所属需求的编号（项目会话没有）；
+   * `endedKeys` 是已结束的需求编号（M5）。按 M1–M2 顺序挑：
+   * 1. 当前需求的（所有类型，即使在 endedKeys 里也照带）；
+   * 2. 没带标签的稳定类（先 feedback 与 user 混排、再 reference），这一段合计不超过 indexStableChars，放不下的顺延到第 5 步；
+   * 3. 没带标签的 project；
+   * 4. 别的需求的且不在 endedKeys 里；
+   * 5. 第 2 步顺延下来的稳定类，按原顺序。
+   * 全程套总上限（最多 indexItems 条、名字 + 说明合计不超过 indexChars 字；第一条即使超字数也带），任何一步碰到总上限整体停下。
    */
-  setupFor(projectId: string, currentKey: string | null = null): ProjectMemorySetup {
+  setupFor(projectId: string, currentKey: string | null = null, endedKeys: ReadonlySet<string> = new Set()): ProjectMemorySetup {
     const settings = this.settings(projectId);
-    if (!settings.enabled) return { ...settings, total: 0, shown: [] };
+    if (!settings.enabled) return { ...settings, total: 0, shown: [], hidden: emptyHidden(), endedHidden: 0, stableHidden: 0 };
     const live = this.deps.memories.listLive(projectId);
-    const ordered = [
-      ...live.filter((record) => currentKey !== null && record.requirementKey === currentKey),
-      ...live.filter((record) => record.requirementKey === null),
-      ...live.filter((record) => record.requirementKey !== null && record.requirementKey !== currentKey),
+    const current = currentKey === null ? [] : live.filter((record) => record.requirementKey === currentKey);
+    const unlabelled = live.filter((record) => record.requirementKey === null);
+    const stableCandidates = [
+      ...unlabelled.filter((record) => record.type === "feedback" || record.type === "user"),
+      ...unlabelled.filter((record) => record.type === "reference"),
     ];
+    const unlabelledProject = unlabelled.filter((record) => record.type === "project");
+    const otherActive = live.filter(
+      (record) => record.requirementKey !== null && record.requirementKey !== currentKey && !endedKeys.has(record.requirementKey),
+    );
+
     const shown: ProjectMemoryIndexItem[] = [];
     let chars = 0;
-    for (const record of ordered) {
-      if (shown.length >= PROJECT_MEMORY_LIMITS.indexItems) break;
+    let stopped = false;
+
+    const take = (record: ProjectMemoryRecord): boolean => {
+      if (shown.length >= PROJECT_MEMORY_LIMITS.indexItems) {
+        stopped = true;
+        return false;
+      }
       const size = record.name.length + record.description.length;
-      if (shown.length > 0 && chars + size > PROJECT_MEMORY_LIMITS.indexChars) break;
+      if (shown.length > 0 && chars + size > PROJECT_MEMORY_LIMITS.indexChars) {
+        stopped = true;
+        return false;
+      }
       chars += size;
-      shown.push({ name: record.name, type: record.type, description: record.description, requirementKey: record.requirementKey });
+      shown.push({
+        id: record.id,
+        name: record.name,
+        type: record.type,
+        description: record.description,
+        requirementKey: record.requirementKey,
+      });
+      return true;
+    };
+
+    // 1. 当前需求的
+    for (const record of current) {
+      if (!take(record)) break;
     }
-    return { ...settings, total: live.length, shown };
+
+    // 2. 没带标签的稳定类（受 indexStableChars 限额，放不下的与后面的顺延到第 5 步）
+    const deferredStable: ProjectMemoryRecord[] = [];
+    if (!stopped) {
+      let stableChars = 0;
+      for (let index = 0; index < stableCandidates.length; index += 1) {
+        const record = stableCandidates[index]!;
+        const size = record.name.length + record.description.length;
+        if (shown.length >= PROJECT_MEMORY_LIMITS.indexItems || (shown.length > 0 && chars + size > PROJECT_MEMORY_LIMITS.indexChars)) {
+          stopped = true;
+          break;
+        }
+        if (stableChars + size > PROJECT_MEMORY_LIMITS.indexStableChars) {
+          deferredStable.push(...stableCandidates.slice(index));
+          break;
+        }
+        stableChars += size;
+        take(record);
+      }
+    }
+
+    // 3. 没带标签的 project
+    if (!stopped) {
+      for (const record of unlabelledProject) {
+        if (!take(record)) break;
+      }
+    }
+
+    // 4. 别的需求的（未结束）
+    if (!stopped) {
+      for (const record of otherActive) {
+        if (!take(record)) break;
+      }
+    }
+
+    // 5. 第 2 步顺延下来的稳定类
+    if (!stopped) {
+      for (const record of deferredStable) {
+        if (!take(record)) break;
+      }
+    }
+
+    const shownIds = new Set(shown.map((item) => item.id));
+    const hidden = emptyHidden();
+    let endedHidden = 0;
+    let stableHidden = 0;
+    for (const record of live) {
+      if (shownIds.has(record.id)) continue;
+      if (record.requirementKey !== null && record.requirementKey !== currentKey && endedKeys.has(record.requirementKey)) {
+        endedHidden += 1;
+        continue;
+      }
+      hidden[record.type] += 1;
+      if (record.requirementKey === null && isStableMemoryType(record.type)) {
+        stableHidden += 1;
+      }
+    }
+
+    return { ...settings, total: live.length, shown, hidden, endedHidden, stableHidden };
   }
 
   /** 在用的条目，按关键字（名字、说明、正文，不分大小写）、类型、需求标签筛。 */
@@ -336,6 +443,14 @@ function baseUpdatedAtOf(input: unknown): number | null {
 
 function length(value: string): number {
   return Array.from(value).length;
+}
+
+function emptyHidden(): Record<ProjectMemoryType, number> {
+  return { user: 0, feedback: 0, project: 0, reference: 0 };
+}
+
+function isStableMemoryType(type: ProjectMemoryType): boolean {
+  return type === "feedback" || type === "user" || type === "reference";
 }
 
 function invalid(message: ConstructorParameters<typeof ApiError>[2]): ApiError {

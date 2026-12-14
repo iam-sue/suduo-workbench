@@ -33,6 +33,32 @@ export const projectMemory = {
     openSession: "Open this session",
   },
   requirementTag: (key: string) => `Only concerns requirement ${key}: listed first when a session on that requirement starts`,
+  opening: {
+    summaryAll: (total: number) =>
+      plural("en", total, {
+        one: "New sessions open with the 1 memory listed.",
+        other: `New sessions open with all ${String(total)} memories listed.`,
+      }),
+    summaryPartial: (shown: number, rest: number, endedHidden: number) => {
+      const base = `New sessions open with ${String(shown)} listed; ${String(rest)} more can only be found by search.`;
+      if (endedHidden <= 0) return base;
+      const ended = plural("en", endedHidden, {
+        one: "1 of them belongs to a requirement that has ended.",
+        other: `${String(endedHidden)} of them belong to requirements that have ended.`,
+      });
+      return `${base} ${ended}`;
+    },
+    summaryTitle: "Counted for project sessions; a session opened from a requirement lists that requirement's memories first.",
+    stableHint: (count: number) =>
+      `${plural("en", count, {
+        one: "1 long-lived memory (how to work, about me, reference) doesn't fit",
+        other: `${String(count)} long-lived memories (how to work, about me, reference) don't fit`,
+      })} into the opening: move stable references into knowledge base docs, and rules that must be followed into the project AI rules.`,
+    inOpening: "In opening",
+    inOpeningTitle: "New project sessions open with this memory's name and description",
+    requirementEnded: "Requirement ended",
+    requirementEndedTitle: (key: string) => `Requirement ${key} has ended: this memory is left out of session openings but can still be found`,
+  },
   updatedAt: (time: string) => `Updated ${time}`,
   deletedAt: (time: string) => `Deleted ${time}`,
   secretHint: (count: number) =>
@@ -121,6 +147,17 @@ export const projectMemory = {
       nothing: "Nothing was imported.",
       failed: (count: number) => `${plural("en", count, { one: "1 memory wasn't", other: `${String(count)} memories weren't` })} imported:`,
       failedItem: (file: string, reason: string) => `${file}: ${reason}`,
+      sourceNote: {
+        stillThere: "These entries still exist on the Claude Code side as well; each side is edited separately.",
+        sourceFolder: (directory: string) => `Source folder: ${directory}`,
+        copyPath: "Copy path",
+        guide: "You can send the sentence below to a Claude Code session of this project and ask it to tidy its own memory:",
+        prompt:
+          "Please tidy your own built-in project memory: project entries that have been imported into SuDuo project memory can be deleted, stale ones updated or deleted, and keep what is only about how you yourself work. List what you plan to do first and wait for my confirmation before changing anything.",
+        copyPrompt: "Copy",
+        copied: "Copied",
+        copyFailed: "Couldn't copy. Select it and copy by hand.",
+      },
       close: "Done",
     },
   },

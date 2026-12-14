@@ -1,10 +1,15 @@
+import type { ProjectMemoryType } from "@suduo/client-contracts";
+
+const MEMORY_TYPES: Record<ProjectMemoryType, string> = { user: "关于我", feedback: "做法", project: "项目情况", reference: "资料指引" };
+const MORE_TYPE_ORDER: readonly ProjectMemoryType[] = ["feedback", "user", "reference", "project"];
+
 /**
  * 项目记忆（ADR-0028；需求「项目记忆、知识库与工作方式」K1）：开场里的规则与索引、四个工具的说明与回包、接口的校验说明。
  * 给 Agent 的文字按会话的语言，接口的校验说明按请求的语言。记忆的名字、说明、正文是人或 Agent 写的，原样给出。
  */
 export const memory = {
   /** 四种类型的名字（索引、工具回包里用）。 */
-  types: { user: "关于我", feedback: "做法", project: "项目情况", reference: "资料指引" },
+  types: MEMORY_TYPES,
 
   /** 开场说明里的规则与记忆段。 */
   prompt: {
@@ -14,11 +19,12 @@ export const memory = {
       "用 suduo_memory_save 记一条。一条一件事；先看记忆索引里有没有同一件事，有就用原来的名字更新；" +
       "只和某条需求有关的，在 requirement 里填它的编号（如 LK-12），跨需求都用得上的不填；" +
       "不记代码或 git 历史里已经有的、只对这次会话有用的、密码与密钥。某条需求自己的结论仍用 suduo_notes_save。" +
-      "记在这里别的 Agent 也读得到；同一件事不用再往你自带的记忆里记一份。",
+      "记在这里别的 Agent 也读得到，项目的事不用在你自带的记忆里再记一份。如果你有自带的记忆，它照常用：只和你自己怎么工作有关的、在 SuDuo 之外也要用到的记在那边；那边的条目过时了，就按你自己的办法更新或删掉；它和这里的说法不一致时，先核对哪边是新的，再把旧的那边改掉。",
     /** 只在用户要求时记（「允许 Agent 主动记」关着）。 */
     ruleOnRequest:
       "项目记忆：只有用户明确说「记住」时才用 suduo_memory_save 记一条，不要主动记。一条一件事；先看记忆索引里有没有同一件事，有就用原来的名字更新；" +
-      "不记密码与密钥。某条需求自己的结论仍用 suduo_notes_save。记在这里别的 Agent 也读得到；同一件事不用再往你自带的记忆里记一份。",
+      "不记密码与密钥。某条需求自己的结论仍用 suduo_notes_save。" +
+      "记在这里别的 Agent 也读得到，项目的事不用在你自带的记忆里再记一份。如果你有自带的记忆，它照常用：只和你自己怎么工作有关的、在 SuDuo 之外也要用到的记在那边；那边的条目过时了，就按你自己的办法更新或删掉；它和这里的说法不一致时，先核对哪边是新的，并告诉用户。",
     /** 没有写工具的会话（委派子会话、评审、并行试做）。 */
     ruleReadOnly: "项目记忆：这个会话里只能读（suduo_memory_list、suduo_memory_read），不能记或删；有值得记的事写在你的结论里，由发起的会话去记。",
     heading: (total: number) => `## 项目记忆（只在这台电脑上，共 ${String(total)} 条）`,
@@ -30,7 +36,12 @@ export const memory = {
     /** `requirement` 是需求标签（没有为 null）。 */
     item: (name: string, type: string, description: string, requirement: string | null) =>
       `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}`} — ${description}`,
-    more: (count: number) => `另有 ${String(count)} 条没列出，用 suduo_memory_list 查。`,
+    more: (hidden: Readonly<Record<ProjectMemoryType, number>>) => {
+      const total = MORE_TYPE_ORDER.reduce((sum, type) => sum + hidden[type], 0);
+      const parts = MORE_TYPE_ORDER.filter((type) => hidden[type] > 0).map((type) => `${MEMORY_TYPES[type]} ${String(hidden[type])} 条`);
+      return `另有 ${String(total)} 条没列出${parts.length === 0 ? "" : `（${parts.join("、")}）`}，用 suduo_memory_list 查。`;
+    },
+    moreEnded: (count: number) => `还有 ${String(count)} 条属于已结束的需求，没放进开场；要看用 suduo_memory_list 的 requirement 按编号查。`,
   },
 
   /** 工具说明与参数说明。 */
@@ -75,8 +86,8 @@ export const memory = {
     listNoMatch: (total: number) => `没有匹配的记忆（本项目共 ${String(total)} 条）。`,
     /** 列表与读取的回包整段原样交给 Agent（里面是用户数据，不改写工具名），所以这几条不写工具名。 */
     listHeader: (shown: number, total: number) => `项目记忆（${String(shown)} / ${String(total)} 条，最近更新的在前；按名字读全文）：`,
-    listItem: (name: string, type: string, description: string, updatedAt: string, requirement: string | null) =>
-      `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}`} · ${updatedAt} — ${description}`,
+    listItem: (name: string, type: string, description: string, updatedAt: string, requirement: string | null, ended: boolean) =>
+      `- ${name} · ${type}${requirement === null ? "" : ` · ${requirement}${ended ? "（需求已结束）" : ""}`} · ${updatedAt} — ${description}`,
     listMore: (count: number) => `还有 ${String(count)} 条没列出，换关键字或调大 limit。`,
     nameRequired: "要给出记忆的名字（name）。",
     typeInvalid: (value: string) => `类型「${value}」不认识：要是 user、feedback、project、reference 之一，或不填（列全部）。`,

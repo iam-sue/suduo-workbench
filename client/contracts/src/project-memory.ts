@@ -38,15 +38,17 @@ export function isProjectMemoryType(value: unknown): value is ProjectMemoryType 
 }
 
 /**
- * 上限（R3、R6、R8）：名字 / 一行说明 / 正文的字数；每条留几版 Agent 写的历史（人写的版本不裁）；开场索引最多几条、合计多少字。
+ * 上限（R3、R6、R8、M1、M2）：名字 / 一行说明 / 正文的字数；每条留几版 Agent 写的历史（人写的版本不裁）；
+ * 开场索引最多几条、合计多少字、无标签稳定类一段最多多少字。
  */
 export const PROJECT_MEMORY_LIMITS = {
   name: 80,
   description: 200,
   content: 8000,
   revisions: 50,
-  indexItems: 50,
-  indexChars: 4000,
+  indexItems: 60,
+  indexChars: 6000,
+  indexStableChars: 3000,
 } as const;
 
 /**
@@ -88,12 +90,27 @@ export interface ProjectMemorySettingsDto {
   autoSave: boolean;
 }
 
+export interface ProjectMemoryOpeningDto {
+  /** 开场里带的条目 id，按开场里的顺序。 */
+  shownIds: string[];
+  /** 没进开场的条数，按类型分；不含因需求已结束而不带的。 */
+  hidden: Record<ProjectMemoryType, number>;
+  /** 因所属需求已结束而不进开场的条数。 */
+  endedHidden: number;
+  /** 没带需求标签的稳定类（feedback、user、reference）里没进开场的条数。 */
+  stableHidden: number;
+}
+
 export interface ProjectMemoryResponse {
   settings: ProjectMemorySettingsDto;
   /** 在用的，最近更新的在前。 */
   items: ProjectMemoryDto[];
   /** 已删除的，最近删的在前。 */
   deleted: ProjectMemoryDto[];
+  /** 项目会话（没有当前需求）的开场索引（M2–M4）。「使用记忆」关着时 shownIds 为空、各计数为 0。 */
+  opening: ProjectMemoryOpeningDto;
+  /** 已结束的需求编号（M5，只含 `LK-12`、`REQ-1` 这种编号形状的）：带这些标签的记忆不进开场。判断不出时为空。 */
+  endedRequirementKeys: string[];
 }
 
 export interface SaveProjectMemoryRequest {

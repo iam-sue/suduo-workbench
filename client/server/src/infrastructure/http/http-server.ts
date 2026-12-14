@@ -587,6 +587,9 @@ export function buildHttpServer(
     registerProjectMemoryRoutes(server, {
       projectMemory: dependencies.projectMemory,
       ...(dependencies.memoryImport === undefined ? {} : { memoryImport: dependencies.memoryImport }),
+      ...(dependencies.projectKnowledge === undefined
+        ? {}
+        : { endedRequirementKeys: (projectId) => dependencies.projectKnowledge!.endedRequirementKeys(projectId) }),
     });
   }
   if (dependencies.projectKnowledge) {

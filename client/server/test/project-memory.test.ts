@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PROJECT_MEMORY_LIMITS,
@@ -16,6 +16,7 @@ import {
 } from "@suduo/client-contracts";
 import { ApiError } from "../src/application/api-error.js";
 import { ProjectMemoryService, normalizeMemoryInput } from "../src/application/memory/project-memory-service.js";
+import { ProjectKnowledgeService } from "../src/application/knowledge/project-knowledge-service.js";
 import { adjustThreadSetup } from "../src/application/requirements-v2-service.js";
 import {
   delegateChildDropsTool,
@@ -33,6 +34,7 @@ import { messagesFor } from "../src/i18n/messages/index.js";
 import { openBetterSqlite3Database } from "../src/infrastructure/db/better-sqlite3-database.js";
 import { runMigrations } from "../src/infrastructure/db/migration-runner.js";
 import { ProjectMemoryRepository } from "../src/infrastructure/db/repositories/project-memory-repository.js";
+import { ProjectKnowledgeSettingsRepository } from "../src/infrastructure/db/repositories/project-knowledge-settings-repository.js";
 import { ProjectRepository } from "../src/infrastructure/db/repositories/project-repository.js";
 import { ProjectSessionRefRepository } from "../src/infrastructure/db/repositories/project-session-ref-repository.js";
 import { RequirementSessionRefRepository } from "../src/infrastructure/db/repositories/requirement-session-ref-repository.js";
@@ -253,7 +255,8 @@ describe("记忆的需求标签（KR9）", () => {
     expect(service.setupFor(PROJECT, "LK-12").shown.map((item) => item.name)).toEqual(["当前需求-新", "当前需求-旧", "通用-新", "通用-旧", "别的需求-新", "别的需求-旧"]);
     // 项目会话（没有当前需求）：没带标签的在前。
     expect(service.setupFor(PROJECT).shown.map((item) => item.name)).toEqual(["通用-新", "通用-旧", "当前需求-新", "别的需求-新", "当前需求-旧", "别的需求-旧"]);
-    expect(service.setupFor(PROJECT, "LK-12").shown[0]).toEqual({ name: "当前需求-新", type: "feedback", description: "附件测试要真实路径", requirementKey: "LK-12" });
+    expect(service.setupFor(PROJECT, "LK-12").shown[0]).toMatchObject({ name: "当前需求-新", type: "feedback", description: "附件测试要真实路径", requirementKey: "LK-12" });
+    expect(service.setupFor(PROJECT, "LK-12").shown[0]?.id).toBeTruthy();
     // 超出上限时被挤掉的是别的需求的。
     for (let index = 0; index < PROJECT_MEMORY_LIMITS.indexItems; index += 1) save(`别的需求 ${String(index)}`, "LK-77", 100 + index);
     const crowded = service.setupFor(PROJECT, "LK-12").shown.map((item) => item.name);
@@ -261,17 +264,17 @@ describe("记忆的需求标签（KR9）", () => {
     expect(crowded.slice(0, 4)).toEqual(["当前需求-新", "当前需求-旧", "通用-新", "通用-旧"]);
   });
 
-  it("工具：记的时候可以填 requirement；列的时候可以按它筛，行里带出编号；读的时候写明关联需求", () => {
+  it("工具：记的时候可以填 requirement；列的时候可以按它筛，行里带出编号；读的时候写明关联需求", async () => {
     const { tools, ctx, newSession } = setup();
     const session = ctx(newSession());
     expect(tools.save(session, { ...input("LK-12 的分支"), requirement: "LK-12" }).success).toBe(true);
     tools.save(session, input("通用做法"));
-    const listed = text(tools.list(session, {}));
+    const listed = text(await tools.list(session, {}));
     expect(listed).toMatch(/- LK-12 的分支 · 做法 · LK-12 · \d{4}-/u);
     expect(listed).toMatch(/- 通用做法 · 做法 · \d{4}-/u);
-    expect(text(tools.list(session, { requirement: "lk-12" }))).toContain("项目记忆（1 / 1 条");
-    expect(text(tools.list(session, { requirement: "REQ-9" }))).toBe("没有匹配的记忆（本项目共 2 条）。");
-    expect(text(tools.list(session, { requirement: "不像编号" }))).toContain("字母-数字");
+    expect(text(await tools.list(session, { requirement: "lk-12" }))).toContain("项目记忆（1 / 1 条");
+    expect(text(await tools.list(session, { requirement: "REQ-9" }))).toBe("没有匹配的记忆（本项目共 2 条）。");
+    expect(text(await tools.list(session, { requirement: "不像编号" }))).toContain("字母-数字");
     expect(text(tools.read(session, { name: "LK-12 的分支" }))).toContain("关联需求：LK-12。");
     expect(text(tools.read(session, { name: "通用做法" }))).not.toContain("关联需求");
     const bad = tools.save(session, { ...input("坏标签"), requirement: "十二" });
@@ -327,7 +330,7 @@ describe("记忆服务", () => {
     expect(all.shown).toHaveLength(PROJECT_MEMORY_LIMITS.indexItems);
     expect(all.shown[0]?.name).toBe(`记忆 ${String(PROJECT_MEMORY_LIMITS.indexItems + 9)}`);
 
-    // 字数上限：每条说明 200 字，放不到 50 条。
+    // 字数上限：每条说明 200 字，放不到 30 条（6000 字上限）。
     for (let index = 0; index < 30; index += 1) {
       memories.upsertByName("proj-2", normalizeMemoryInput(input(`长 ${String(index)}`, { description: "说".repeat(200) })), { kind: "user" }, index);
     }
@@ -337,8 +340,157 @@ describe("记忆服务", () => {
     expect(long.shown.length).toBeGreaterThan(10);
 
     service.saveSettings(PROJECT, { enabled: false });
-    expect(service.setupFor(PROJECT)).toEqual({ enabled: false, autoSave: true, total: 0, shown: [] });
+    expect(service.setupFor(PROJECT)).toEqual({
+      enabled: false,
+      autoSave: true,
+      total: 0,
+      shown: [],
+      hidden: { user: 0, feedback: 0, project: 0, reference: 0 },
+      endedHidden: 0,
+      stableHidden: 0,
+    });
     expect(() => service.saveSettings(PROJECT, { enabled: "yes" })).toThrow(ApiError);
+  });
+
+  it("开场索引按类型分额度与顺延（M1、M2）：常量、排序、稳定类 3000 字顺延、总上限 60 条 / 6000 字、第一条超字数也带", () => {
+    expect(PROJECT_MEMORY_LIMITS.indexItems).toBe(60);
+    expect(PROJECT_MEMORY_LIMITS.indexChars).toBe(6000);
+    expect(PROJECT_MEMORY_LIMITS.indexStableChars).toBe(3000);
+
+    // 1) 顺序验证：项目会话 做法与关于我混排 → 资料指引 → 项目情况 → 别的需求；需求会话当前需求的（所有类型）最前。
+    const { memories, service } = setup();
+    const put = (projectId: string, name: string, type: "user" | "feedback" | "project" | "reference", requirementKey: string | null, at: number, desc = "简短说明") =>
+      memories.upsertByName(projectId, { ...normalizeMemoryInput(input(name, { type, description: desc })), requirementKey }, { kind: "user" }, at);
+
+    put(PROJECT, "别的需求-做法", "feedback", "LK-9", 100);
+    put(PROJECT, "项目情况-新", "project", null, 90);
+    put(PROJECT, "项目情况-旧", "project", null, 10);
+    put(PROJECT, "资料指引-新", "reference", null, 80);
+    put(PROJECT, "资料指引-旧", "reference", null, 20);
+    put(PROJECT, "做法-旧", "feedback", null, 30);
+    put(PROJECT, "关于我-中", "user", null, 50);
+    put(PROJECT, "做法-新", "feedback", null, 70);
+    put(PROJECT, "当前需求-项目情况", "project", "LK-12", 5);
+    put(PROJECT, "当前需求-资料指引", "reference", "LK-12", 40);
+
+    expect(service.setupFor(PROJECT).shown.map((item) => item.name)).toEqual([
+      "做法-新",
+      "关于我-中",
+      "做法-旧",
+      "资料指引-新",
+      "资料指引-旧",
+      "项目情况-新",
+      "项目情况-旧",
+      "别的需求-做法",
+      "当前需求-资料指引",
+      "当前需求-项目情况",
+    ]);
+    expect(service.setupFor(PROJECT, "LK-12").shown.map((item) => item.name)).toEqual([
+      "当前需求-资料指引",
+      "当前需求-项目情况",
+      "做法-新",
+      "关于我-中",
+      "做法-旧",
+      "资料指引-新",
+      "资料指引-旧",
+      "项目情况-新",
+      "项目情况-旧",
+      "别的需求-做法",
+    ]);
+
+    // 2) 稳定类超过 3000 字：遇到第一条放不下的，它和后面的全部顺延到第 5 步（即使后面有更短的也不插队）；总额度有余时顺延的接在最后。
+    const pStable = "proj-stable";
+    // 14 条每条正好 200 字（合计 2800 字），再加 1 条 150 字（合计 2950 字），下一条 100 字放不下（3050 > 3000），再下一条 30 字也一起顺延。
+    for (let index = 0; index < 14; index += 1) {
+      const name = `稳${String(index).padStart(2, "0")}`;
+      put(pStable, name, "feedback", null, 200 - index, "x".repeat(200 - name.length));
+    }
+    put(pStable, "稳14", "feedback", null, 180, "x".repeat(150 - "稳14".length));
+    put(pStable, "稳15超", "reference", null, 170, "x".repeat(100 - "稳15超".length));
+    put(pStable, "稳16短", "reference", null, 160, "x".repeat(30 - "稳16短".length));
+    put(pStable, "项01", "project", null, 100, "项目情况");
+    put(pStable, "别01", "project", "LK-2", 90, "别的需求");
+
+    const withSpare = service.setupFor(pStable);
+    expect(withSpare.shown).toHaveLength(19);
+    // 前 15 条是稳 00..14，接着项目情况、别的需求，最后是顺延的 稳15超、稳16短。
+    expect(withSpare.shown.slice(14).map((item) => item.name)).toEqual(["稳14", "项01", "别01", "稳15超", "稳16短"]);
+    expect(withSpare.stableHidden).toBe(0);
+    expect(withSpare.hidden).toEqual({ user: 0, feedback: 0, project: 0, reference: 0 });
+
+    // 3) 总额度被项目情况占满时：顺延的稳定类进不去，且计入 hidden 与 stableHidden。
+    for (let index = 0; index < 16; index += 1) {
+      const name = `大项${String(index).padStart(2, "0")}`;
+      put(pStable, name, "project", null, 500 + index, "y".repeat(200 - name.length));
+    }
+    const full = service.setupFor(pStable);
+    expect(full.shown.map((item) => item.name)).not.toContain("稳15超");
+    expect(full.shown.map((item) => item.name)).not.toContain("稳16短");
+    expect(full.stableHidden).toBe(2);
+    expect(full.hidden.reference).toBe(2);
+    expect(full.hidden.project).toBeGreaterThan(0);
+    expect(
+      full.shown.length + full.hidden.user + full.hidden.feedback + full.hidden.project + full.hidden.reference + full.endedHidden,
+    ).toBe(full.total);
+
+    // 4) 第一条即使超过 indexChars 也照带（通过仓储写入超长说明模拟）。
+    const pFirst = "proj-first-over";
+    memories.upsertByName(
+      pFirst,
+      { name: "超大第一条", description: "超".repeat(PROJECT_MEMORY_LIMITS.indexChars + 50), type: "project", content: "正文" },
+      { kind: "user" },
+      10,
+    );
+    memories.upsertByName(pFirst, normalizeMemoryInput(input("第二条", { type: "project" })), { kind: "user" }, 9);
+    const overFirst = service.setupFor(pFirst);
+    expect(overFirst.shown.map((item) => item.name)).toEqual(["超大第一条"]);
+    expect(overFirst.hidden).toEqual({ user: 0, feedback: 0, project: 1, reference: 0 });
+
+    // 仅有一条超过 indexChars 的稳定类：第 2 步顺延到第 5 步，因仍是第一条也照带。
+    const pFirstStable = "proj-first-stable-over";
+    memories.upsertByName(
+      pFirstStable,
+      { name: "超大稳定条", description: "超".repeat(PROJECT_MEMORY_LIMITS.indexChars + 50), type: "feedback", content: "正文" },
+      { kind: "user" },
+      10,
+    );
+    const overFirstStable = service.setupFor(pFirstStable);
+    expect(overFirstStable.shown.map((item) => item.name)).toEqual(["超大稳定条"]);
+    expect(overFirstStable.stableHidden).toBe(0);
+  });
+
+  it("已结束需求的记忆排除与计数（M5）：别的需求已结束不进开场，当前需求照带，endedKeys 为空全带", () => {
+    const { memories, service } = setup();
+    const put = (name: string, type: "user" | "feedback" | "project" | "reference", requirementKey: string | null, at: number, desc = "说明") =>
+      memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input(name, { type, description: desc })), requirementKey }, { kind: "user" }, at);
+
+    put("通用做法", "feedback", null, 100);
+    put("LK1-做法", "feedback", "LK-1", 90);
+    put("LK1-项目", "project", "LK-1", 80);
+    put("LK2-进行中", "project", "LK-2", 70);
+
+    const ended = new Set(["LK-1"]);
+    // 项目会话：LK-1 两条不进开场，计入 endedHidden，不计入 hidden。
+    const projectSetup = service.setupFor(PROJECT, null, ended);
+    expect(projectSetup.shown.map((item) => item.name)).toEqual(["通用做法", "LK2-进行中"]);
+    expect(projectSetup.endedHidden).toBe(2);
+    expect(projectSetup.hidden).toEqual({ user: 0, feedback: 0, project: 0, reference: 0 });
+    expect(projectSetup.stableHidden).toBe(0);
+
+    // 别的需求会话（LK-2）：LK-1 仍不进开场。
+    const otherReqSetup = service.setupFor(PROJECT, "LK-2", ended);
+    expect(otherReqSetup.shown.map((item) => item.name)).toEqual(["LK2-进行中", "通用做法"]);
+    expect(otherReqSetup.endedHidden).toBe(2);
+
+    // 当前需求就是 LK-1：照带且排最前，endedHidden 为 0。
+    const ownReqSetup = service.setupFor(PROJECT, "LK-1", ended);
+    expect(ownReqSetup.shown.map((item) => item.name)).toEqual(["LK1-做法", "LK1-项目", "通用做法", "LK2-进行中"]);
+    expect(ownReqSetup.endedHidden).toBe(0);
+
+    // endedKeys 为空：一条都不排除。
+    const noEnded = service.setupFor(PROJECT, null, new Set());
+    expect(noEnded.shown.map((item) => item.name)).toEqual(["通用做法", "LK1-做法", "LK1-项目", "LK2-进行中"]);
+    expect(noEnded.endedHidden).toBe(0);
   });
 
   it("界面要的全部：来源会话名、疑似密钥处数、已删除的", () => {
@@ -394,24 +546,24 @@ describe("记忆服务", () => {
 });
 
 describe("会话里的记忆工具", () => {
-  it("记、列、读、删；回包说清新建还是更新", () => {
+  it("记、列、读、删；回包说清新建还是更新", async () => {
     const { tools, ctx, newSession, service } = setup();
     const session = ctx(newSession());
-    expect(text(tools.list(session, {}))).toBe("本项目还没有记忆。");
+    expect(text(await tools.list(session, {}))).toBe("本项目还没有记忆。");
 
     const created = tools.save(session, input("本机跑测试先设 TMPDIR"));
     expect(created.success).toBe(true);
     expect(text(created)).toContain("已记下项目记忆「本机跑测试先设 TMPDIR」");
     tools.save(session, input("发版流程", { type: "reference", description: "打包、发布、回滚的步骤", content: "先打标签，再等构建" }));
 
-    const listed = text(tools.list(session, {}));
+    const listed = text(await tools.list(session, {}));
     expect(listed).toContain("项目记忆（2 / 2 条");
     expect(listed).toContain("- 发版流程 · 资料指引 · ");
     expect(listed).toContain("- 本机跑测试先设 TMPDIR · 做法 · ");
-    expect(text(tools.list(session, { query: "tmpdir" }))).toContain("项目记忆（1 / 1 条");
-    expect(text(tools.list(session, { type: "reference", limit: 1 }))).toContain("发版流程");
-    expect(text(tools.list(session, { query: "没有这个词" }))).toBe("没有匹配的记忆（本项目共 2 条）。");
-    const badType = tools.list(session, { type: "note" });
+    expect(text(await tools.list(session, { query: "tmpdir" }))).toContain("项目记忆（1 / 1 条");
+    expect(text(await tools.list(session, { type: "reference", limit: 1 }))).toContain("发版流程");
+    expect(text(await tools.list(session, { query: "没有这个词" }))).toBe("没有匹配的记忆（本项目共 2 条）。");
+    const badType = await tools.list(session, { type: "note" });
     expect(badType.success).toBe(false);
     expect(text(badType)).toContain("类型「note」不认识");
 
@@ -436,7 +588,7 @@ describe("会话里的记忆工具", () => {
     expect(tools.remove(session, { name: "发版流程" }).success).toBe(false);
   });
 
-  it("读与列的回包整段是用户数据：原样交回，经 MCP 时不改写里面的工具名；说明文字照常改写", () => {
+  it("读与列的回包整段是用户数据：原样交回，经 MCP 时不改写里面的工具名；说明文字照常改写", async () => {
     const { tools, ctx, newSession } = setup();
     const session = ctx(newSession());
     const body = "排查时先调 suduo_requirement_get，再用 suduo_memory_save 记下。";
@@ -446,7 +598,7 @@ describe("会话里的记忆工具", () => {
     expect(read.contentItems).toHaveLength(1);
     expect(read.contentItems[0]).toMatchObject({ type: "inputText", verbatim: true });
     expect(text(read)).toContain(body);
-    const listed = tools.list(session, {});
+    const listed = await tools.list(session, {});
     expect(listed.contentItems[0]).toMatchObject({ verbatim: true });
     // 原样交回的那两种回包里，SuDuo 自己的说明不带工具名（否则经 MCP 时名字对不上）。
     expect(text(listed).split("\n")[0]).not.toContain("suduo_");
@@ -479,7 +631,7 @@ describe("会话里的记忆工具", () => {
     expect(text(tools.read(a, { name: "发版流程" }))).toContain("来源：用户，");
   });
 
-  it("字段不合格回说明、不写入；疑似密钥只提醒；关着时四个工具都回「已关闭」；英文会话回英文", () => {
+  it("字段不合格回说明、不写入；疑似密钥只提醒；关着时四个工具都回「已关闭」；英文会话回英文", async () => {
     const { tools, ctx, newSession, service } = setup();
     const session = ctx(newSession());
     const invalid = tools.save(session, input("a", { type: "note" }));
@@ -493,15 +645,52 @@ describe("会话里的记忆工具", () => {
     expect(service.countLive(PROJECT)).toBe(1);
 
     const english = ctx(newSession(), "en");
-    expect(text(tools.list(english, {}))).toContain("Project memory (1 of 1");
+    expect(text(await tools.list(english, {}))).toContain("Project memory (1 of 1");
     expect(text(tools.save(english, input("Release steps", { type: "reference" })))).toContain("Saved the project memory “Release steps”");
 
     service.saveSettings(PROJECT, { enabled: false });
-    for (const result of [tools.list(session, {}), tools.read(session, { name: "数据库" }), tools.save(session, input("x")), tools.remove(session, { name: "数据库" })]) {
+    for (const result of [await tools.list(session, {}), tools.read(session, { name: "数据库" }), tools.save(session, input("x")), tools.remove(session, { name: "数据库" })]) {
       expect(result.success).toBe(false);
       expect(text(result)).toContain("这个项目的记忆已关闭");
     }
     expect(service.countLive(PROJECT)).toBe(2);
+  });
+
+  it("suduo_memory_list 在需求已结束时行里带标记（中英），查已结束失败时照常列出（M6）", async () => {
+    const { service, sessions, ctx, newSession } = setup();
+    const tools = new MemoryTools({
+      memory: service,
+      sessions,
+      endedRequirementKeys: async () => new Set(["LK-1"]),
+    });
+    const zh = ctx(newSession(), "zh-CN");
+    const en = ctx(newSession(), "en");
+    tools.save(zh, { ...input("已结束的事"), requirement: "LK-1" });
+    tools.save(zh, { ...input("进行中的事"), requirement: "LK-2" });
+    tools.save(zh, input("通用做法"));
+
+    const zhList = text(await tools.list(zh, {}));
+    expect(zhList).toMatch(/- 已结束的事 · 做法 · LK-1（需求已结束） · \d{4}-/u);
+    expect(zhList).toMatch(/- 进行中的事 · 做法 · LK-2 · \d{4}-/u);
+    expect(zhList).not.toContain("LK-2（需求已结束）");
+    expect(zhList).toMatch(/- 通用做法 · 做法 · \d{4}-/u);
+
+    const enList = text(await tools.list(en, {}));
+    expect(enList).toMatch(/- 已结束的事 · how to work · LK-1 \(requirement ended\) · \d{4}-/u);
+    expect(enList).toMatch(/- 进行中的事 · how to work · LK-2 · \d{4}-/u);
+    expect(enList).not.toContain("LK-2 (requirement ended)");
+
+    // 查已结束出错时不阻断列表。
+    const failingTools = new MemoryTools({
+      memory: service,
+      sessions,
+      endedRequirementKeys: async () => {
+        throw new Error("disk error");
+      },
+    });
+    const fallbackList = await failingTools.list(zh, {});
+    expect(fallbackList.success).toBe(true);
+    expect(text(fallbackList)).toMatch(/- 已结束的事 · 做法 · LK-1 · \d{4}-/u);
   });
 });
 
@@ -612,9 +801,143 @@ describe("开场带记忆", () => {
     const instructions = opening.developerInstructions;
     expect(requirement.projectId).toBe(PROJECT);
     expect(instructions).toContain(`## Project memory (on this computer only, ${String(PROJECT_MEMORY_LIMITS.indexItems + 3)} memories)`);
-    expect(instructions).toContain("3 more memories aren't listed here; use suduo_memory_list to find them.");
+    expect(instructions).toContain("3 more memories aren't listed here (how to work 3); use suduo_memory_list to find them.");
     expect(instructions.indexOf("</project-memory>")).toBeLessThan(instructions.indexOf(messagesFor("en").prompt.card.evidenceOpen));
     expect(opening.dynamicTools.some((tool) => tool.name === "suduo_memory_save")).toBe(true);
+  });
+
+  it("开场截断说明按类型分开写，已结束需求另起一句；中英文整句校验（M3、M5）", async () => {
+    const { context, root } = contextSetup();
+    const makeSetup = (hidden: Record<"user" | "feedback" | "project" | "reference", number>, endedHidden: number, shownCount = 1) => ({
+      enabled: true,
+      autoSave: true,
+      total: shownCount + hidden.user + hidden.feedback + hidden.project + hidden.reference + endedHidden,
+      shown: Array.from({ length: shownCount }, (_, index) => ({
+        id: `m-${String(index)}`,
+        name: `记忆 ${String(index)}`,
+        type: "feedback" as const,
+        description: "说明",
+        requirementKey: null,
+      })),
+      hidden,
+      endedHidden,
+      stableHidden: hidden.feedback + hidden.user + hidden.reference,
+    });
+
+    // 复数：做法 2、资料指引 3、项目情况 7（关于我 0 不列）+ 已结束 4 条。
+    context.setMemory({
+      setupFor: () => makeSetup({ feedback: 2, user: 0, reference: 3, project: 7 }, 4),
+    });
+    const zhPlural = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(zhPlural).toContain(
+      "</项目记忆>\n另有 12 条没列出（做法 2 条、资料指引 3 条、项目情况 7 条），用 suduo_memory_list 查。\n还有 4 条属于已结束的需求，没放进开场；要看用 suduo_memory_list 的 requirement 按编号查。",
+    );
+    expect(zhPlural).not.toContain("关于我 0");
+
+    const enPlural = (await context.projectSetup({ locale: "en", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(enPlural).toContain(
+      "</project-memory>\n12 more memories aren't listed here (how to work 2, reference 3, project context 7); use suduo_memory_list to find them.\n4 more belong to requirements that have ended and are left out of this index; use suduo_memory_list with requirement to look them up.",
+    );
+
+    // 英文单数：1 条 hidden + 1 条 endedHidden。
+    context.setMemory({
+      setupFor: () => makeSetup({ feedback: 0, user: 0, reference: 0, project: 1 }, 1),
+    });
+    const enSingular = (await context.projectSetup({ locale: "en", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(enSingular).toContain(
+      "</project-memory>\n1 more memory isn't listed here (project context 1); use suduo_memory_list to find them.\n1 more belongs to a requirement that has ended and is left out of this index; use suduo_memory_list with requirement to look them up.",
+    );
+
+    // 全部记忆都属于已结束需求（shown 为空）：不带空的起止标记，但提示有几条属于已结束的需求。
+    context.setMemory({
+      setupFor: () => makeSetup({ feedback: 0, user: 0, reference: 0, project: 0 }, 2, 0),
+    });
+    const allEnded = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(allEnded).toContain("## 项目记忆（只在这台电脑上，共 2 条）");
+    expect(allEnded).toContain("还有 2 条属于已结束的需求，没放进开场；要看用 suduo_memory_list 的 requirement 按编号查。");
+    expect(allEnded).not.toContain("<项目记忆>");
+  });
+
+  it("开场组装接知识库：已结束需求按知识库排除，知识库没接、旧接口或出错时照常带记忆（M5）", async () => {
+    const { context, service, root, memories } = contextSetup();
+    context.setMemory(service);
+    memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input("LK1-事")), requirementKey: "LK-1" }, { kind: "user" }, 10);
+    memories.upsertByName(PROJECT, normalizeMemoryInput(input("通用做法")), { kind: "user" }, 9);
+
+    // 1) 知识库没接：照常全部带。
+    const noKnowledge = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(noKnowledge).toContain("- LK1-事 · 做法 · LK-1");
+    expect(noKnowledge).not.toContain("属于已结束的需求");
+
+    // 2) 知识库是旧接口（没实现 endedRequirementKeys）：照常全部带。
+    context.setKnowledge({
+      openingFor: async () => ({ mounted: false, docsPath: "docs", entry: null, evergreen: [], evergreenMore: 0, requirement: [], requirementMore: 0, total: 0 }),
+    });
+    const legacyKnowledge = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(legacyKnowledge).toContain("- LK1-事 · 做法 · LK-1");
+
+    // 3) 知识库 endedRequirementKeys 抛错：照常全部带，不影响开会话。
+    context.setKnowledge({
+      openingFor: async () => ({ mounted: false, docsPath: "docs", entry: null, evergreen: [], evergreenMore: 0, requirement: [], requirementMore: 0, total: 0 }),
+      endedRequirementKeys: async () => {
+        throw new Error("scan failed");
+      },
+    });
+    const failingKnowledge = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(failingKnowledge).toContain("- LK1-事 · 做法 · LK-1");
+    expect(failingKnowledge).not.toContain("属于已结束的需求");
+
+    // 4) 知识库正常返回已结束需求：项目会话排除并提示，需求自己的会话照带。
+    const { requirementFixture } = await import("./helpers/fake-requirements-remote.js");
+    const requirement = requirementFixture();
+    const reqKey = `REQ-${String(requirement.number)}`;
+    memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input("当前需求已结束")), requirementKey: reqKey }, { kind: "user" }, 11);
+    context.setKnowledge({
+      openingFor: async () => ({ mounted: false, docsPath: "docs", entry: null, evergreen: [], evergreenMore: 0, requirement: [], requirementMore: 0, total: 0 }),
+      endedRequirementKeys: async () => new Set(["LK-1", reqKey]),
+    });
+    const proj = (await context.projectSetup({ locale: "zh-CN", projectRoot: root, remoteProjectId: PROJECT })).developerInstructions;
+    expect(proj).toContain("- 通用做法 · 做法");
+    expect(proj).not.toContain("- LK1-事");
+    expect(proj).not.toContain("- 当前需求已结束");
+    expect(proj).toContain("还有 2 条属于已结束的需求，没放进开场；要看用 suduo_memory_list 的 requirement 按编号查。");
+
+    const req = (await context.requirementSetup({ locale: "zh-CN", projectRoot: root, requirement })).developerInstructions;
+    expect(req).toContain(`- 当前需求已结束 · 做法 · ${reqKey}`);
+    expect(req).not.toContain("- LK1-事");
+    expect(req).toContain("还有 1 条属于已结束的需求，没放进开场；要看用 suduo_memory_list 的 requirement 按编号查。");
+  });
+
+  it("规则文字分工说明（M7）：中英文 rule 与 ruleOnRequest 结尾与约定原文一致，ruleReadOnly 不动", () => {
+    const zh = messagesFor("zh-CN").memory.prompt;
+    const en = messagesFor("en").memory.prompt;
+    expect(
+      zh.rule.endsWith(
+        "记在这里别的 Agent 也读得到，项目的事不用在你自带的记忆里再记一份。如果你有自带的记忆，它照常用：只和你自己怎么工作有关的、在 SuDuo 之外也要用到的记在那边；那边的条目过时了，就按你自己的办法更新或删掉；它和这里的说法不一致时，先核对哪边是新的，再把旧的那边改掉。",
+      ),
+    ).toBe(true);
+    expect(
+      zh.ruleOnRequest.endsWith(
+        "记在这里别的 Agent 也读得到，项目的事不用在你自带的记忆里再记一份。如果你有自带的记忆，它照常用：只和你自己怎么工作有关的、在 SuDuo 之外也要用到的记在那边；那边的条目过时了，就按你自己的办法更新或删掉；它和这里的说法不一致时，先核对哪边是新的，并告诉用户。",
+      ),
+    ).toBe(true);
+    expect(zh.ruleReadOnly).toBe(
+      "项目记忆：这个会话里只能读（suduo_memory_list、suduo_memory_read），不能记或删；有值得记的事写在你的结论里，由发起的会话去记。",
+    );
+
+    expect(
+      en.rule.endsWith(
+        "Memories saved here can be read by the other agents too, so project facts don't need a second copy in your own built-in memory. If you have a built-in memory, keep using it as usual: put there what is only about how you yourself work, or what you also need outside SuDuo; when an entry there goes stale, update or delete it your own way; when it disagrees with what is recorded here, check which side is newer, then fix the stale side.",
+      ),
+    ).toBe(true);
+    expect(
+      en.ruleOnRequest.endsWith(
+        "Memories saved here can be read by the other agents too, so project facts don't need a second copy in your own built-in memory. If you have a built-in memory, keep using it as usual: put there what is only about how you yourself work, or what you also need outside SuDuo; when an entry there goes stale, update or delete it your own way; when it disagrees with what is recorded here, check which side is newer and tell the user.",
+      ),
+    ).toBe(true);
+    expect(en.ruleReadOnly).toBe(
+      "Project memory: this session can only read it (suduo_memory_list, suduo_memory_read), not save or delete. If something is worth remembering, put it in your conclusion and let the session that started you save it.",
+    );
   });
 
   it("需求会话的索引把这条需求的记忆排在前面，行里带出需求编号；项目会话没带标签的在前", async () => {
@@ -718,7 +1041,18 @@ describe("本机接口 /api/v1/project-memory", () => {
       });
     const base = `/api/v1/project-memory/${PROJECT}`;
 
-    expect((await call("GET", base)).json()).toEqual({ settings: { enabled: true, autoSave: true }, items: [], deleted: [] });
+    expect((await call("GET", base)).json()).toEqual({
+      settings: { enabled: true, autoSave: true },
+      items: [],
+      deleted: [],
+      opening: {
+        shownIds: [],
+        hidden: { user: 0, feedback: 0, project: 0, reference: 0 },
+        endedHidden: 0,
+        stableHidden: 0,
+      },
+      endedRequirementKeys: [],
+    });
 
     const created = (await call("POST", `${base}/items`, input("发版流程"))).json() as SaveProjectMemoryResponse;
     expect(created).toMatchObject({ item: { name: "发版流程", source: { kind: "user" }, projectId: PROJECT }, renamedFrom: null });
@@ -758,5 +1092,55 @@ describe("本机接口 /api/v1/project-memory", () => {
     expect((await call("PUT", `${base}/settings`, { enabled: "no" })).statusCode).toBe(400);
     // 别的项目看不到。
     expect(((await call("GET", "/api/v1/project-memory/proj-2")).json() as ProjectMemoryResponse).items).toEqual([]);
+  });
+
+  it("GET overview 带 opening 与 endedRequirementKeys；「使用记忆」关着时 shownIds 为空", async () => {
+    const { service, database } = setup();
+    const docsRoot = realpathSync(mkdtempSync(join(tmpdir(), "suduo-memory-kb-")));
+    temporaryPaths.push(docsRoot);
+    const endedDoc = join(docsRoot, "docs", "02_需求设计", "LK-1-已交付.md");
+    mkdirSync(dirname(endedDoc), { recursive: true });
+    writeFileSync(endedDoc, "---\nid: LK-1\ndoc_type: requirement\nstatus: delivered\n---\n\n正文\n");
+    const activeDoc = join(docsRoot, "docs", "02_需求设计", "LK-2-进行中.md");
+    writeFileSync(activeDoc, "---\nid: LK-2\ndoc_type: requirement\nstatus: delivering\n---\n\n正文\n");
+
+    const projectKnowledge = new ProjectKnowledgeService({
+      settings: new ProjectKnowledgeSettingsRepository(database),
+      rootOf: (projectId) => (projectId === PROJECT ? docsRoot : null),
+    });
+    const context = createMinimalHttpContext(new IdleRuntime(), { projectMemory: service, projectKnowledge });
+    closers.push(() => context.close());
+    const call = (method: "GET" | "POST" | "PUT", url: string, body?: unknown) =>
+      context.server.inject({
+        method,
+        url,
+        headers: { host: "127.0.0.1:8787", origin: "http://127.0.0.1:8787", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+      });
+
+    const base = `/api/v1/project-memory/${PROJECT}`;
+    const m1 = (await call("POST", `${base}/items`, input("通用做法", { type: "feedback" }))).json() as SaveProjectMemoryResponse;
+    const m2 = (await call("POST", `${base}/items`, { ...input("已结束记忆", { type: "project" }), requirementKey: "LK-1" })).json() as SaveProjectMemoryResponse;
+    const m3 = (await call("POST", `${base}/items`, { ...input("进行中记忆", { type: "project" }), requirementKey: "LK-2" })).json() as SaveProjectMemoryResponse;
+
+    const overview = (await call("GET", base)).json() as ProjectMemoryResponse;
+    expect(overview.endedRequirementKeys).toEqual(["LK-1"]);
+    expect(overview.opening).toEqual({
+      shownIds: [m1.item.id, m3.item.id],
+      hidden: { user: 0, feedback: 0, project: 0, reference: 0 },
+      endedHidden: 1,
+      stableHidden: 0,
+    });
+    expect(overview.items.map((item) => item.id)).toContain(m2.item.id);
+
+    // 关掉「使用记忆」：shownIds 为空、各计数为 0。
+    await call("PUT", `${base}/settings`, { enabled: false });
+    const disabled = (await call("GET", base)).json() as ProjectMemoryResponse;
+    expect(disabled.opening).toEqual({
+      shownIds: [],
+      hidden: { user: 0, feedback: 0, project: 0, reference: 0 },
+      endedHidden: 0,
+      stableHidden: 0,
+    });
   });
 });

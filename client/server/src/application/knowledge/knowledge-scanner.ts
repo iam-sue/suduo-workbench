@@ -37,6 +37,8 @@ export interface KnowledgeScanResult {
   unreadable: number;
   /** 每篇的附带信息（按路径）：体检用，不进界面数据。 */
   details: ReadonlyMap<string, DocDetails>;
+  /** 按 KR6 算出的已结束需求编号（需求文档全部写成已结束的）。 */
+  endedRequirements: ReadonlySet<string>;
 }
 
 /**
@@ -140,7 +142,7 @@ export class KnowledgeScanner {
         hasFrontmatter: meta.hasFrontmatter,
       });
     }
-    return { docs, truncated, unreadable: files.length - next.size, details };
+    return { docs, truncated, unreadable: files.length - next.size, details, endedRequirements: ended };
   }
 
   /** 记下这个目录的解析结果；只留最近清点过的几个目录（换了知识库位置、换了项目，旧的不一直占着内存）。 */

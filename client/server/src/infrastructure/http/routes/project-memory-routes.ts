@@ -15,6 +15,8 @@ export interface ProjectMemoryRouteDependencies {
   projectMemory: ProjectMemoryService;
   /** 从别的 Agent 自带的记忆导入（K2-3）；不传时不注册导入接口。 */
   memoryImport?: MemoryImportService;
+  /** 已结束的需求编号（M5）：不传或出错时按空集合。 */
+  endedRequirementKeys?(projectId: string): Promise<ReadonlySet<string>>;
 }
 
 type ProjectParams = { projectId: string };
@@ -29,9 +31,11 @@ export function registerProjectMemoryRoutes(server: FastifyInstance, dependencie
   const memory = dependencies.projectMemory;
   if (dependencies.memoryImport !== undefined) registerImportRoutes(server, dependencies.memoryImport);
 
-  server.get<{ Params: ProjectParams }>("/api/v1/project-memory/:projectId", async (request): Promise<ProjectMemoryResponse> =>
-    memory.overview(projectIdOf(request.params)),
-  );
+  server.get<{ Params: ProjectParams }>("/api/v1/project-memory/:projectId", async (request): Promise<ProjectMemoryResponse> => {
+    const projectId = projectIdOf(request.params);
+    const endedKeys = await (dependencies.endedRequirementKeys?.(projectId).catch(() => new Set<string>()) ?? Promise.resolve(new Set<string>()));
+    return memory.overview(projectId, endedKeys);
+  });
 
   server.put<{ Params: ProjectParams }>("/api/v1/project-memory/:projectId/settings", async (request): Promise<ProjectMemorySettingsDto> =>
     memory.saveSettings(projectIdOf(request.params), request.body),

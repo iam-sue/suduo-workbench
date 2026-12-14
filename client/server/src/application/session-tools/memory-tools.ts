@@ -22,13 +22,15 @@ export class MemoryTools {
     private readonly deps: {
       memory: ProjectMemoryService;
       sessions: Pick<SessionRepository, "getById">;
+      /** 已结束的需求编号（M5、M6）：列表行里据此标「需求已结束」；不传或出错时按空集合。 */
+      endedRequirementKeys?(projectId: string): Promise<ReadonlySet<string>>;
     },
   ) {}
 
-  list(ctx: ToolSessionContext, args: Record<string, unknown>): ToolResult {
+  async list(ctx: ToolSessionContext, args: Record<string, unknown>): Promise<ToolResult> {
     const f = toolFormat(ctx.locale);
     const reply = f.t.memory.reply;
-    return this.guard(ctx, f, () => {
+    return this.guardAsync(ctx, f, async () => {
       const query = typeof args["query"] === "string" ? args["query"] : "";
       const type = args["type"];
       if (type !== undefined && type !== null && type !== "" && !isProjectMemoryType(type)) return failure(reply.typeInvalid(String(type)));
@@ -45,9 +47,19 @@ export class MemoryTools {
       });
       if (matched.length === 0) return textResult(reply.listNoMatch(total));
       const shown = matched.slice(0, limit);
+      const endedKeys = shown.some((record) => record.requirementKey !== null) ? await this.endedKeysFor(ctx.remoteProjectId) : new Set<string>();
       const lines = [
         reply.listHeader(shown.length, matched.length),
-        ...shown.map((record) => reply.listItem(record.name, typeLabel(f, record.type), record.description, formatTime(record.updatedAt), record.requirementKey)),
+        ...shown.map((record) =>
+          reply.listItem(
+            record.name,
+            typeLabel(f, record.type),
+            record.description,
+            formatTime(record.updatedAt),
+            record.requirementKey,
+            record.requirementKey !== null && endedKeys.has(record.requirementKey),
+          ),
+        ),
       ];
       if (matched.length > shown.length) lines.push(reply.listMore(matched.length - shown.length));
       // 名字与说明是用户数据：整段原样交回（这几行说明里不写工具名）。
@@ -138,6 +150,24 @@ export class MemoryTools {
       return run();
     } catch (error) {
       return f.unavailable(f.t.memory.reply.what, error);
+    }
+  }
+
+  private async guardAsync(ctx: ToolSessionContext, f: ToolFormat, run: () => Promise<ToolResult>): Promise<ToolResult> {
+    try {
+      if (!this.deps.memory.settings(ctx.remoteProjectId).enabled) return failure(f.t.memory.reply.disabled);
+      return await run();
+    } catch (error) {
+      return f.unavailable(f.t.memory.reply.what, error);
+    }
+  }
+
+  private async endedKeysFor(remoteProjectId: string): Promise<ReadonlySet<string>> {
+    if (this.deps.endedRequirementKeys === undefined) return new Set();
+    try {
+      return await this.deps.endedRequirementKeys(remoteProjectId);
+    } catch {
+      return new Set();
     }
   }
 

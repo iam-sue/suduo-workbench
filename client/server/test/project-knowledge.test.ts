@@ -360,6 +360,52 @@ describe("知识库服务", () => {
     expect(await status(undefined)).toBe(400);
     expect(await service(null).readDoc(PROJECT, "docs/a.md").then(() => 200, (error: unknown) => (error instanceof ApiError ? error.statusCode : -1))).toBe(404);
   });
+
+  it("endedRequirementKeys（M5）：口径同 endedRequirements；未启用、没关联目录、目录缺失或清点出错返回空集合不抛", async () => {
+    const root = project({
+      // 主需求已交付，补充需求还在起草：按 own 为准 → 已结束。
+      "docs/02_需求设计/LK-1-发信.md": doc({ id: "LK-1", doc_type: "requirement", status: "delivered" }),
+      "docs/02_需求设计/LK-1-发信-补充.md": doc({ doc_type: "requirement", status: "drafting" }),
+      // 两篇 own 一篇交付一篇进行中 → 不算结束。
+      "docs/02_需求设计/LK-2-一期.md": doc({ id: "LK-2", doc_type: "requirement", status: "delivered" }),
+      "docs/02_需求设计/LK-2-二期.md": doc({ id: "LK-2", doc_type: "requirement", status: "delivering" }),
+      // 已取消 → 已结束。
+      "docs/02_需求设计/REQ-3-取消.md": doc({ id: "REQ-3", doc_type: "requirement", status: "cancelled" }),
+      // 无状态、归档、常青不计入。
+      "docs/02_需求设计/LK-4-无状态.md": doc({ id: "LK-4", doc_type: "requirement" }),
+      "docs/99_归档/LK-5-旧.md": doc({ id: "LK-5", doc_type: "requirement", status: "delivered" }),
+      "docs/01_架构设计/LK-6-架构.md": doc({ doc_type: "architecture", requirement: "LK-6", status: "superseded" }),
+    });
+    const knowledge = service(root);
+    expect([...(await knowledge.endedRequirementKeys(PROJECT))].sort()).toEqual(["LK-1", "REQ-3"]);
+
+    // 知识库未启用：返回空集合。
+    knowledge.saveSettings(PROJECT, { enabled: false });
+    expect([...(await knowledge.endedRequirementKeys(PROJECT))]).toEqual([]);
+
+    // 没关联本机目录：返回空集合。
+    expect([...(await service(null).endedRequirementKeys(PROJECT))]).toEqual([]);
+
+    // 目录不存在：返回空集合。
+    const noDocsRoot = project({ "README.md": "# 无 docs\n" });
+    expect([...(await service(noDocsRoot).endedRequirementKeys(PROJECT))]).toEqual([]);
+
+    // 清点出错：返回空集合，不抛。
+    const database = openBetterSqlite3Database(":memory:");
+    closers.push(() => database.close());
+    runMigrations(database);
+    const brokenScanner = {
+      scan: async () => {
+        throw new Error("EIO");
+      },
+    } as unknown as KnowledgeScanner;
+    const broken = new ProjectKnowledgeService({
+      settings: new ProjectKnowledgeSettingsRepository(database),
+      rootOf: () => root,
+      scanner: brokenScanner,
+    });
+    expect([...(await broken.endedRequirementKeys(PROJECT))]).toEqual([]);
+  });
 });
 
 class IdleRuntime implements AgentRuntime {

@@ -704,7 +704,6 @@ export function createSuDuoApplication(
   const sessionMarks = new SessionMarkRepository(database);
   // 项目记忆（迁移 033，ADR-0028）：只存本机、按远程项目分；开场带索引、会话里四个工具、项目设置「记忆」。
   const projectMemory = new ProjectMemoryService({ memories: new ProjectMemoryRepository(database), sessions });
-  const memoryTools = new MemoryTools({ memory: projectMemory, sessions });
   // 项目知识库（迁移 034，ADR-0028 修订注记）：只读地清点项目本机目录里的文档、按需求编号关联；位置按项目存本机。
   const mappedRootOf = (remoteProjectId: string): string | null => {
     const mapping = workspaceMappings.getByRemoteProjectId(remoteProjectId);
@@ -752,6 +751,11 @@ export function createSuDuoApplication(
           setTimeout(() => resolve(null), 30_000).unref();
         }),
       ]),
+  });
+  const memoryTools = new MemoryTools({
+    memory: projectMemory,
+    sessions,
+    endedRequirementKeys: (projectId) => projectKnowledge.endedRequirementKeys(projectId),
   });
   // 从 Claude Code 自带的项目记忆导入（K2-3）：由人在项目设置里触发，只读来源。
   const memoryImport = new MemoryImportService({ memory: projectMemory, rootOf: mappedRootOf, knowledge: projectKnowledge });

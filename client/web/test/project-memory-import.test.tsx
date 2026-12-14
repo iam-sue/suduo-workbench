@@ -41,7 +41,7 @@ vi.stubGlobal(
 );
 
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
-import { importAllowed, importChoiceError, importChoicesOf, importCounts, importRequestOf, importSummaryOf } from "../src/features/project-memory/logic.js";
+import { hasImportedIntoSuDuo, importAllowed, importChoiceError, importChoicesOf, importCounts, importRequestOf, importSummaryOf } from "../src/features/project-memory/logic.js";
 import { ProjectMemorySetting } from "../src/features/project-memory/ProjectMemorySetting.js";
 import { applyLocalePreference } from "../src/i18n/locale.js";
 import { messagesFor } from "../src/i18n/messages/index.js";
@@ -89,10 +89,20 @@ let root: Root | null = null;
 let node: HTMLElement | null = null;
 let queryClient: QueryClient | null = null;
 
+const writeTextMock = vi.fn();
+
 beforeEach(() => {
   applyLocalePreference("zh-CN");
-  for (const mock of [...Object.values(apiMocks), ...Object.values(toastMocks)]) mock.mockReset();
-  apiMocks.getProjectMemory.mockResolvedValue({ settings: { enabled: true, autoSave: true }, items: [], deleted: [] });
+  for (const mock of [...Object.values(apiMocks), ...Object.values(toastMocks), writeTextMock]) mock.mockReset();
+  writeTextMock.mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: writeTextMock }, configurable: true });
+  apiMocks.getProjectMemory.mockResolvedValue({
+    settings: { enabled: true, autoSave: true },
+    items: [],
+    deleted: [],
+    opening: { shownIds: [], hidden: { user: 0, feedback: 0, project: 0, reference: 0 }, endedHidden: 0, stableHidden: 0 },
+    endedRequirementKeys: [],
+  });
 });
 
 afterEach(async () => {
@@ -194,6 +204,23 @@ describe("导入的逻辑", () => {
       already: 1,
       failed: [{ file: "g", reason: "原因" }],
     });
+  });
+
+  it("是否真的进了 SuDuo：created / updated / unchanged / appended / already 算进了，全失败或全跳过不算", () => {
+    const entry = (outcome: "created" | "updated" | "unchanged" | "appended" | "already" | "skipped" | "failed") => ({
+      file: "a.md",
+      destination: "memory" as const,
+      outcome,
+      target: null,
+      reason: null,
+    });
+    for (const outcome of ["created", "updated", "unchanged", "appended", "already"] as const) {
+      expect(hasImportedIntoSuDuo([entry(outcome)])).toBe(true);
+    }
+    expect(hasImportedIntoSuDuo([])).toBe(false);
+    expect(hasImportedIntoSuDuo([entry("failed")])).toBe(false);
+    expect(hasImportedIntoSuDuo([entry("skipped")])).toBe(false);
+    expect(hasImportedIntoSuDuo([entry("failed"), entry("skipped")])).toBe(false);
   });
 });
 
@@ -413,5 +440,86 @@ describe("导入对话框", () => {
     expect($("memory-import-run")?.textContent).toBe("Import 4 memories");
     expect(row("project-lk12-api-scan.md")?.textContent).toContain(en.reason.progress("LK-12"));
     expect($("memory-import-filter")?.textContent).toBe("All 6Memory 2Notes 2Skip 2");
+  });
+
+  it("导入结果页：有条目进了 SuDuo 时提示两边各有一份，支持复制来源目录与整理提示语", async () => {
+    const dir = "/Users/me/.claude/projects/-Users-me-code-shop/memory";
+    apiMocks.previewMemoryImport.mockResolvedValue(preview({ directory: dir }));
+    apiMocks.runMemoryImport.mockResolvedValue({
+      results: [{ file: "feedback-commit.md", destination: "memory", outcome: "created", target: "commit-message-style", reason: null }],
+    });
+    await openDialog();
+    await click($("memory-import-run"));
+
+    const note = $("memory-import-source-note");
+    expect(note).toBeTruthy();
+    expect(note?.textContent).toContain("这些条目在 Claude Code 那边还有一份，两边各改各的。");
+    expect(note?.textContent).toContain(`来源目录：${dir}`);
+    expect(note?.textContent).toContain("可以把下面这句话发给这个项目的 Claude Code 会话，请它整理自己的记忆：");
+    expect(note?.textContent).toContain(text.done.sourceNote.prompt);
+
+    await click($("memory-import-copy-path"));
+    expect(writeTextMock).toHaveBeenLastCalledWith(dir);
+    await click($("memory-import-copy-prompt"));
+    expect(writeTextMock).toHaveBeenLastCalledWith(
+      "请整理你自带的项目记忆：已经导入 SuDuo 项目记忆的项目类条目可以删掉，过时的更新或删掉，只和你自己怎么工作有关的留着。先列出打算怎么处理，等我确认再动。",
+    );
+    expect(toastMocks.success).toHaveBeenCalledTimes(2);
+  });
+
+  it("导入结果页：全部失败或全部跳过时不显示提示段；directory 为 null 时不显示来源目录行", async () => {
+    // 1. 全部失败：不显示提示段。
+    apiMocks.previewMemoryImport.mockResolvedValue(preview());
+    apiMocks.runMemoryImport.mockResolvedValue({
+      results: [{ file: "feedback-commit.md", destination: "memory", outcome: "failed", target: null, reason: "读不了" }],
+    });
+    await openDialog();
+    await click($("memory-import-run"));
+    expect($("memory-import-source-note")).toBeNull();
+    await act(async () => root?.unmount());
+
+    // 2. 全部跳过：不显示提示段。
+    apiMocks.previewMemoryImport.mockResolvedValue(preview());
+    apiMocks.runMemoryImport.mockResolvedValue({
+      results: [{ file: "feedback-commit.md", destination: "skip", outcome: "skipped", target: null, reason: null }],
+    });
+    await openDialog();
+    await click($("memory-import-run"));
+    expect($("memory-import-source-note")).toBeNull();
+    await act(async () => root?.unmount());
+
+    // 3. directory 为 null 但有条目进 SuDuo：显示提示段和整理提示语，不显示来源目录行。
+    apiMocks.previewMemoryImport.mockResolvedValue(preview({ directory: null }));
+    apiMocks.runMemoryImport.mockResolvedValue({
+      results: [{ file: "feedback-commit.md", destination: "memory", outcome: "unchanged", target: "commit-message-style", reason: null }],
+    });
+    await openDialog();
+    await click($("memory-import-run"));
+    expect($("memory-import-source-note")).toBeTruthy();
+    expect($("memory-import-copy-path")).toBeNull();
+    expect($("memory-import-source-note")?.textContent).not.toContain("来源目录：");
+    expect($("memory-import-copy-prompt")).toBeTruthy();
+  });
+
+  it("导入结果页（英文）：文案与复制原文一致", async () => {
+    applyLocalePreference("en");
+    const enNote = messagesFor("en").projectMemory.import.done.sourceNote;
+    const dir = "/Users/me/.claude/projects/-Users-me-code-shop/memory";
+    apiMocks.previewMemoryImport.mockResolvedValue(preview({ directory: dir }));
+    apiMocks.runMemoryImport.mockResolvedValue({
+      results: [{ file: "feedback-commit.md", destination: "memory", outcome: "updated", target: "commit-message-style", reason: null }],
+    });
+    await openDialog();
+    await click($("memory-import-run"));
+
+    const note = $("memory-import-source-note");
+    expect(note?.textContent).toContain("These entries still exist on the Claude Code side as well; each side is edited separately.");
+    expect(note?.textContent).toContain(`Source folder: ${dir}`);
+    expect(note?.textContent).toContain("You can send the sentence below to a Claude Code session of this project and ask it to tidy its own memory:");
+    expect($("memory-import-copy-path")?.textContent).toContain("Copy path");
+    expect($("memory-import-copy-prompt")?.textContent).toContain("Copy");
+
+    await click($("memory-import-copy-prompt"));
+    expect(writeTextMock).toHaveBeenLastCalledWith(enNote.prompt);
   });
 });

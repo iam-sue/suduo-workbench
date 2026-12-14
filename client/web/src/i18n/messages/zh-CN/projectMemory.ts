@@ -37,6 +37,20 @@ export const projectMemory = {
   },
   /** 记忆带的需求标签（鼠标停在编号上的说明）。 */
   requirementTag: (key: string) => `只和需求 ${key} 有关：这条需求的会话开场时排在前面`,
+  /** 开场索引分配与需求已结束标记（需求「项目记忆收口」4.1、4.2、M4、M6）。 */
+  opening: {
+    summaryAll: (total: number) => `新开的会话开场会带上全部 ${String(total)} 条的名字与说明。`,
+    summaryPartial: (shown: number, rest: number, endedHidden: number) =>
+      endedHidden > 0
+        ? `新开的会话开场带 ${String(shown)} 条，另有 ${String(rest)} 条只能搜到。其中 ${String(endedHidden)} 条属于已结束的需求。`
+        : `新开的会话开场带 ${String(shown)} 条，另有 ${String(rest)} 条只能搜到。`,
+    summaryTitle: "按项目会话算；从需求开的会话会把那条需求的记忆排在最前。",
+    stableHint: (count: number) => `有 ${String(count)} 条长期有效的记忆（做法、关于我、资料指引）进不了开场：稳定的资料指引可以写进知识库文档，必须遵守的做法可以写进项目 AI 规范。`,
+    inOpening: "开场里带",
+    inOpeningTitle: "新开的项目会话开场会带上这条的名字与说明",
+    requirementEnded: "需求已结束",
+    requirementEndedTitle: (key: string) => `需求 ${key} 已结束：这条不再进会话开场，仍然搜得到`,
+  },
   updatedAt: (time: string) => `${time}更新`,
   deletedAt: (time: string) => `${time}删除`,
   secretHint: (count: number) => `有 ${String(count)} 处像是密码或密钥，建议改掉`,
@@ -121,6 +135,17 @@ export const projectMemory = {
       nothing: "没有导入任何内容。",
       failed: (count: number) => `${String(count)} 条没有导入：`,
       failedItem: (file: string, reason: string) => `${file}：${reason}`,
+      /** 导入完成后告知两边各有一份，并给出路径与整理提示语（需求「项目记忆收口」4.3）。 */
+      sourceNote: {
+        stillThere: "这些条目在 Claude Code 那边还有一份，两边各改各的。",
+        sourceFolder: (directory: string) => `来源目录：${directory}`,
+        copyPath: "复制路径",
+        guide: "可以把下面这句话发给这个项目的 Claude Code 会话，请它整理自己的记忆：",
+        prompt: "请整理你自带的项目记忆：已经导入 SuDuo 项目记忆的项目类条目可以删掉，过时的更新或删掉，只和你自己怎么工作有关的留着。先列出打算怎么处理，等我确认再动。",
+        copyPrompt: "复制",
+        copied: "已复制",
+        copyFailed: "没能复制，请手动选中后复制",
+      },
       close: "完成",
     },
   },
