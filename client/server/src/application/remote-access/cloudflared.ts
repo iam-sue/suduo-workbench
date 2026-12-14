@@ -84,37 +84,59 @@ export function resolveCloudflaredExecutable(
   return (isExecutable ?? defaultIsExecutable(process.platform))(managedPath) ? managedPath : null;
 }
 
-/** 检测本机 cloudflared 路径与版本（解析 `cloudflared version X`）。 */
-export async function detectCloudflared(
+export interface CloudflaredProbeOptions {
+  env?: NodeJS.ProcessEnv;
+  exec?: AgentExec;
+  timeoutMs?: number;
+  isExecutable?: (candidate: string) => boolean;
+  /** SuDuo 一键安装的位置。 */
+  managedPath?: string | null;
+}
+
+/**
+ * 检测 cloudflared 并说明结果：找到且版本命令正常时带 info；
+ * 找到了文件但跑不起来时带 path 与 failure（超时 / 退出码 / 输出），供界面说明原因。
+ */
+export type CloudflaredProbeResult =
+  | { info: RemoteAccessCloudflaredInfo }
+  | { info: null; path: string | null; failure: string | null };
+
+export async function probeCloudflared(
   overridePath: string | null,
-  options: {
-    env?: NodeJS.ProcessEnv;
-    exec?: AgentExec;
-    timeoutMs?: number;
-    isExecutable?: (candidate: string) => boolean;
-    /** SuDuo 一键安装的位置。 */
-    managedPath?: string | null;
-  } = {},
-): Promise<RemoteAccessCloudflaredInfo | null> {
+  options: CloudflaredProbeOptions = {},
+): Promise<CloudflaredProbeResult> {
   const env = options.env ?? process.env;
   const executablePath = resolveCloudflaredExecutable(overridePath, env, options.isExecutable, options.managedPath);
   if (executablePath === null) {
-    return null;
+    return { info: null, path: null, failure: null };
   }
   const exec = options.exec ?? execAgentCommand;
-  const result = await exec(executablePath, ["--version"], {
-    timeoutMs: options.timeoutMs ?? VERSION_TIMEOUT_MS,
-    env,
-  });
-  if (result.spawnError !== null || result.timedOut || result.exitCode !== 0) {
-    return null;
-  }
+  const timeoutMs = options.timeoutMs ?? VERSION_TIMEOUT_MS;
+  const result = await exec(executablePath, ["--version"], { timeoutMs, env });
   const combined = combineOutput(result);
+  if (result.spawnError !== null) {
+    return { info: null, path: executablePath, failure: `--version spawn failed (${result.spawnError})` };
+  }
+  if (result.timedOut) {
+    return { info: null, path: executablePath, failure: `--version timed out after ${String(Math.round(timeoutMs / 1000))}s` };
+  }
+  if (result.exitCode !== 0) {
+    const status = result.exitCode === null ? "was killed" : `exited with code ${String(result.exitCode)}`;
+    return { info: null, path: executablePath, failure: [`--version ${status}`, combined.slice(0, 500)].filter((part) => part !== "").join(": ") };
+  }
   const match = VERSION_PATTERN.exec(combined);
   if (!match?.[1]) {
-    return null;
+    return { info: null, path: executablePath, failure: `--version output has no version: ${combined.slice(0, 200) || "(empty)"}` };
   }
-  return { path: executablePath, version: match[1] };
+  return { info: { path: executablePath, version: match[1] } };
+}
+
+/** 检测本机 cloudflared 路径与版本（解析 `cloudflared version X`）。 */
+export async function detectCloudflared(
+  overridePath: string | null,
+  options: CloudflaredProbeOptions = {},
+): Promise<RemoteAccessCloudflaredInfo | null> {
+  return (await probeCloudflared(overridePath, options)).info;
 }
 
 /**

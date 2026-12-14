@@ -559,7 +559,7 @@ export function RemoteAccessSection() {
                     <div className="flex flex-col gap-1">
                       <span className="font-medium">{text.cloudflared.installFailedTitle}</span>
                       <span>{text.cloudflared.installFailed[state.install.reason]}</span>
-                      <code className="font-mono text-caption break-all text-muted-foreground">{state.install.detail}</code>
+                      <code className="font-mono text-caption break-all whitespace-pre-wrap text-muted-foreground">{state.install.detail}</code>
                     </div>
                   </Banner>
                 ) : null}

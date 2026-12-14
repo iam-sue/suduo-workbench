@@ -10,6 +10,7 @@ import {
   installCloudflared,
   pickReleaseAsset,
 } from "../src/application/remote-access/cloudflared-install.js";
+import type { AgentExec } from "../src/application/agents/agent-exec.js";
 import { RemoteAccessService } from "../src/application/remote-access/index.js";
 import { SettingsService } from "../src/application/settings-service.js";
 import type { ProxyFetch, ProxyResponseLike } from "../src/infrastructure/http/proxy-fetch.js";
@@ -153,7 +154,11 @@ describe("installCloudflared", () => {
 });
 
 describe("RemoteAccessService 一键安装", () => {
-  function makeService(dir: string, install: ConstructorParameters<typeof RemoteAccessService>[0]["installCloudflared"]) {
+  function makeService(
+    dir: string,
+    install: ConstructorParameters<typeof RemoteAccessService>[0]["installCloudflared"],
+    exec?: AgentExec,
+  ) {
     const toolsDir = join(dir, "tools", "cloudflared");
     const service = new RemoteAccessService({
       settings: new SettingsService(join(dir, "settings.json")),
@@ -164,6 +169,7 @@ describe("RemoteAccessService 一键安装", () => {
       toolsDir,
       downloadFetch: () => async () => response(500, ""),
       ...(install === undefined ? {} : { installCloudflared: install }),
+      ...(exec === undefined ? {} : { exec }),
     });
     services.push(service);
     return { service, toolsDir };
@@ -214,5 +220,41 @@ describe("RemoteAccessService 一键安装", () => {
     await waitFor(() => service.snapshot().install?.status === "failed");
     expect(service.snapshot().install).toEqual({ status: "failed", reason: "network", detail: "GitHub 403" });
     expect(service.snapshot().status).toBe("not_installed");
+  });
+  const installFake = async ({ installDir }: { installDir: string }) => {
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(installDir, "cloudflared"), FAKE_BINARY);
+    chmodSync(join(installDir, "cloudflared"), 0o755);
+    return { path: join(installDir, "cloudflared"), tag: "2026.12.0" };
+  };
+
+  it("装完后的检测放宽超时，第一次超时（系统首次运行扫描）再试一次就算装好", async () => {
+    const dir = tempDir();
+    const timeouts: number[] = [];
+    const exec: AgentExec = async (_file, _args, options) => {
+      timeouts.push(options.timeoutMs);
+      return timeouts.length === 1
+        ? { exitCode: null, stdout: "", stderr: "", timedOut: true, spawnError: null }
+        : { exitCode: 0, stdout: "cloudflared version 2026.12.0 (built x)", stderr: "", timedOut: false, spawnError: null };
+    };
+    const { service, toolsDir } = makeService(dir, installFake, exec);
+    await service.installCloudflaredTool();
+    await waitFor(() => service.snapshot().install?.status !== "installing");
+    expect(service.snapshot().install).toBeNull();
+    expect(service.snapshot().cloudflared).toEqual({ path: join(toolsDir, "cloudflared"), version: "2026.12.0" });
+    expect(timeouts.slice(0, 2)).toEqual([60_000, 60_000]);
+  });
+
+  it("装好了但一直跑不起来：提示里带路径和具体原因", async () => {
+    const dir = tempDir();
+    const exec: AgentExec = async () => ({ exitCode: 137, stdout: "", stderr: "Killed: 9", timedOut: false, spawnError: null });
+    const { service, toolsDir } = makeService(dir, installFake, exec);
+    await service.installCloudflaredTool();
+    await waitFor(() => service.snapshot().install?.status === "failed");
+    expect(service.snapshot().install).toEqual({
+      status: "failed",
+      reason: "verify_failed",
+      detail: `${join(toolsDir, "cloudflared")}\n--version exited with code 137: Killed: 9`,
+    });
   });
 });

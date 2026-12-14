@@ -30,7 +30,7 @@ import {
   CloudflaredCommandError,
   createCloudflaredTunnel,
   deleteCloudflaredTunnel,
-  detectCloudflared,
+  probeCloudflared,
   routeCloudflaredDns,
   startCloudflaredLogin,
   type CloudflaredLoginHandle,
@@ -41,6 +41,12 @@ import type { ProxyFetch } from "../../infrastructure/http/proxy-fetch.js";
 
 /** cloudflared tunnel login 默认约 8 分钟过期。 */
 const LOGIN_TTL_MS = 8 * 60_000;
+/**
+ * 刚装好的 cloudflared 第一次运行时，macOS 会先做安全扫描（约 40MB 的文件可能超过平时 10 秒的检测时限），
+ * 所以装完后的检测放宽超时，失败再试一次。
+ */
+const POST_INSTALL_VERIFY_TIMEOUT_MS = 60_000;
+const POST_INSTALL_VERIFY_ATTEMPTS = 2;
 /**
  * 最小隔离配置（不能是空文件，否则 cloudflared 报错）：避免读到用户自己的 ~/.cloudflared/config.yml。
  * 连接协议固定 HTTP/2：默认的 QUIC 走 UDP 7844，本机代理（TUN 模式）常把它挡掉，cloudflared 要反复重试约 2.5 分钟
@@ -325,18 +331,25 @@ export class RemoteAccessService {
       void (async () => {
         try {
           await this.install({ installDir: toolsDir, fetch: fetchImpl });
-          this.installState = null;
-          await this.detectCloudflared();
+          // 检测完成前保持「安装中」，免得界面在检测期间先回到「没找到」。
+          let failure: string | null = null;
+          for (let attempt = 0; attempt < POST_INSTALL_VERIFY_ATTEMPTS && !this.closed; attempt += 1) {
+            failure = await this.detectCloudflared(POST_INSTALL_VERIFY_TIMEOUT_MS);
+            if (this.cloudflared !== null) break;
+          }
+          // 装上了但跑不起来（版本命令失败）也算失败，免得界面停在「没找到」又没有原因；带上具体原因便于排查。
+          if (this.cloudflared === null) {
+            const path = join(toolsDir, MANAGED_CLOUDFLARED_NAME);
+            this.installState = { status: "failed", reason: "verify_failed", detail: failure === null ? path : `${path}\n${failure}` };
+          } else {
+            this.installState = null;
+          }
           if (!this.closed) await this.syncSupervisor();
         } catch (cause) {
           this.installState =
             cause instanceof CloudflaredInstallError
               ? { status: "failed", reason: cause.reason, detail: cause.message }
               : { status: "failed", reason: "extract_failed", detail: cause instanceof Error ? cause.message : String(cause) };
-        }
-        // 装上了但跑不起来（版本命令失败）也算失败，免得界面停在「没找到」又没有原因。
-        if (this.installState === null && this.cloudflared === null) {
-          this.installState = { status: "failed", reason: "verify_failed", detail: join(toolsDir, MANAGED_CLOUDFLARED_NAME) };
         }
         this.notifyStateChange();
       })();
@@ -751,15 +764,19 @@ export class RemoteAccessService {
     this.eventListeners.clear();
   }
 
-  private async detectCloudflared(): Promise<void> {
+  /** 检测 cloudflared；找到文件但跑不起来时返回原因（供安装失败提示）。 */
+  private async detectCloudflared(timeoutMs?: number): Promise<string | null> {
     const overridePath = this.settings.remoteAccess()?.cloudflaredPath ?? null;
-    this.cloudflared = await detectCloudflared(overridePath, {
+    const result = await probeCloudflared(overridePath, {
       env: this.envProvider(),
       managedPath: this.toolsDir === null ? null : join(this.toolsDir, MANAGED_CLOUDFLARED_NAME),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(this.exec === undefined ? {} : { exec: this.exec }),
       ...(this.isExecutable === undefined ? {} : { isExecutable: this.isExecutable }),
     });
+    this.cloudflared = result.info;
     this.detected = true;
+    return result.info === null ? result.failure : null;
   }
 
   private hasConfiguredTunnel(stored: RemoteAccessSettings | null): boolean {
