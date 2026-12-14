@@ -6,6 +6,7 @@ coverage/
 .build/
 dist-installer/
 dist-desktop/
+dist-payload/
 .env
 *.tsbuildinfo
 client/codex-protocol/generated/

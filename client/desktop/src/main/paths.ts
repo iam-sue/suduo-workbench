@@ -32,6 +32,12 @@ export interface DesktopPaths {
   preferencesFile: string;
   /** 本机服务记下的界面语言（settings.json 旁边的 settings.locale.json）。 */
   storedLocaleFile: string;
+  /** 安装包自带的业务包根目录（resources/suduo）；开发态为 null。 */
+  builtInPayloadDir: string | null;
+  /** 下载的业务包与 state.json 所在目录（<shellDataDir>/payloads）。 */
+  payloadsDir: string;
+  /** 安装包底座自带的 node_modules（resources/suduo/node_modules）；开发态为 null。 */
+  baseModulesDir: string | null;
   nodeBinary: string;
   serverMain: string;
   /** 自检命令（失败页「运行自检」）：程序与参数，参数里不含端口，由调用方追加。 */
@@ -61,24 +67,27 @@ export function resolveDesktopPaths(input: DesktopPathsInput): DesktopPaths {
     pidFile: path.join(dataDir, "suduo.pid"),
     preferencesFile: path.join(shellDataDir, "desktop.json"),
     storedLocaleFile: path.join(dataDir, "settings.locale.json"),
+    payloadsDir: path.join(shellDataDir, "payloads"),
     serverCwd: dataDir,
     startupPage: path.join(input.appPath, "dist", "startup", "startup.html"),
     preload: path.join(input.appPath, "dist", "preload.cjs"),
     assetsDir: path.join(input.appPath, "assets"),
   };
-  if (input.isPackaged) {
-    const resources = input.resourcesPath;
+  const resourcesOverride = !input.isPackaged ? input.env["SUDUO_DESKTOP_RESOURCES"] || null : null;
+  if (input.isPackaged || resourcesOverride !== null) {
+    const resources = input.isPackaged ? input.resourcesPath : resourcesOverride!;
     const nodeBinary = path.join(resources, "node", "node" + exe);
     const triple = codexTargetTriple(input.platform, input.arch);
+    // 不叫 resources/app：那是 Electron 自己找应用代码的位置。
+    const builtInPayloadDir = path.join(resources, "suduo");
+    const entry = payloadEntry(builtInPayloadDir, nodeBinary, input.platform);
     return {
       ...common,
+      builtInPayloadDir,
+      baseModulesDir: path.join(builtInPayloadDir, "node_modules"),
       nodeBinary,
-      // 不叫 resources/app：那是 Electron 自己找应用代码的位置。
-      serverMain: path.join(resources, "suduo", "server", "dist", "main.mjs"),
-      doctor: {
-        command: nodeBinary,
-        args: [path.join(resources, "suduo", "server", "dist", "doctor.mjs"), "--installed", "--allow-port-in-use"],
-      },
+      serverMain: entry.serverMain,
+      doctor: entry.doctor,
       codexBin: triple === null ? null : path.join(resources, "codex", triple, "bin", "codex" + exe),
       clientRoot: null,
     };
@@ -87,6 +96,8 @@ export function resolveDesktopPaths(input: DesktopPathsInput): DesktopPaths {
   const nodeBinary = input.env["SUDUO_DESKTOP_NODE"] || "node";
   return {
     ...common,
+    builtInPayloadDir: null,
+    baseModulesDir: null,
     nodeBinary,
     serverMain: path.join(clientRoot, "server", "dist", "main.js"),
     doctor: {
@@ -100,6 +111,22 @@ export function resolveDesktopPaths(input: DesktopPathsInput): DesktopPaths {
     },
     codexBin: findWorkspaceCodex(clientRoot, input),
     clientRoot,
+  };
+}
+
+/** 按选中的业务包根目录算出本机服务入口与自检命令（安装包自带与下载解压的目录形状一致）。 */
+export function payloadEntry(
+  payloadDir: string,
+  nodeBinary: string,
+  platform: NodeJS.Platform,
+): { serverMain: string; doctor: { command: string; args: string[] } } {
+  const path = platform === "win32" ? win32 : posix;
+  return {
+    serverMain: path.join(payloadDir, "server", "dist", "main.mjs"),
+    doctor: {
+      command: nodeBinary,
+      args: [path.join(payloadDir, "server", "dist", "doctor.mjs"), "--installed", "--allow-port-in-use"],
+    },
   };
 }
 

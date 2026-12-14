@@ -10,6 +10,10 @@ export interface MenuActions {
   /** 有新版本时托盘菜单里的一项（D3）；没有为 null。 */
   updateLabel(): string | null;
   installUpdate(): void;
+  /** 不经过页面的检查更新入口（帮助菜单、托盘菜单）。 */
+  checkForUpdates(): void;
+  /** 停用已下载的业务包、改用安装包自带版本（只在正在用下载的业务包时可用）。 */
+  useBuiltIn: { available(): boolean; run(): void };
   quit(): void;
   /** 本机服务已就绪（「在浏览器中打开」只在这时可用）。 */
   ready(): boolean;
@@ -87,6 +91,9 @@ export function applyApplicationMenu(t: DesktopMessages, actions: MenuActions): 
         { label: m.website, click: () => actions.openHelp("website") },
         { label: m.guide, click: () => actions.openHelp("guide") },
         { label: m.reportIssue, click: () => actions.openHelp("issues") },
+        { type: "separator" },
+        { label: m.checkForUpdates, click: () => actions.checkForUpdates() },
+        { label: m.useBuiltIn, enabled: actions.useBuiltIn.available(), click: () => actions.useBuiltIn.run() },
         { type: "separator" },
         { label: m.openLogs, click: () => actions.openLogs() },
       ],

@@ -11,6 +11,7 @@ import {
   dialog,
   ipcMain,
   nativeTheme,
+  net,
   powerMonitor,
   powerSaveBlocker,
   screen,
@@ -22,8 +23,11 @@ import {
 } from "electron";
 import {
   CODEX_VERSION,
+  DESKTOP_SHELL_LEVEL,
+  DESKTOP_UPDATE_CHANNELS,
   SUDUO_DOCTOR_CHECK_IDS,
   type DesktopPreferencesDto,
+  type DesktopUpdateChannel,
   type DesktopUpdateState,
   type DoctorResultDto,
   type SuDuoDesktopInfo,
@@ -37,15 +41,20 @@ import { applyLoginItem, loginItemStatus, openedAtLogin, type LoginItemHost } fr
 import { helpUrl } from "./help.js";
 import { applyApplicationMenu, popupContextMenu, type MenuActions } from "./menus.js";
 import { isAllowedPermission, isAppPageUrl, isAppUrl, isExternalOpenable, isStartupUrl } from "./navigation.js";
-import { resolveDesktopPaths } from "./paths.js";
+import { createHotUpdateBackend } from "./hot-update-backend.js";
+import { payloadEntry, resolveDesktopPaths } from "./paths.js";
+import { canUseBuiltInPayload, startChosenPayload } from "./payload-boot.js";
+import { PayloadStore, type PayloadChoice, type PayloadChooseResult } from "./payload-store.js";
 import { LAST_CANDIDATE_PORT, PREFERRED_PORT, choosePort, fetchHealth, inspectPort, isOwnServer, isProcessAlive } from "./ports.js";
 import { loadPreferences, savePreferences, type DesktopPreferences, type WindowBounds } from "./preferences.js";
-import { ServerProcess, nextRestartDelay, runningSessionsAt, stopOrphan, type StartFailure } from "./server-process.js";
+import { FIRST_START_READY_TIMEOUT_MS, ServerProcess, nextRestartDelay, runningSessionsAt, stopOrphan, type StartFailure } from "./server-process.js";
 import { appPathOf, launchUrl, localAuthHeaders } from "./local-auth.js";
 import { REMOTE_ACCESS_SETTINGS_PATH, RemoteAccessWatcher } from "./remote-access-watcher.js";
 import { loadShellEnvironment, needsShellEnvironment } from "./shell-env.js";
 import { SuDuoTray } from "./tray.js";
 import { createUpdateBackend } from "./update-backend.js";
+import { UPDATE_PUBLIC_KEYS } from "./update-keys.js";
+import type { PayloadMeta } from "./update-manifest.js";
 import { DesktopUpdater } from "./updater.js";
 
 /**
@@ -80,6 +89,27 @@ function argumentValue(name: string): string | null {
   return value === undefined || value.startsWith("--") ? null : value;
 }
 
+interface SmokePayloadInfo {
+  source: "builtIn" | "downloaded";
+  build: string | null;
+  version: string | null;
+}
+
+interface SmokeUpdateCheckInfo {
+  kind: DesktopUpdateState["kind"];
+  mode?: "hot" | "full";
+  version?: string;
+  build?: string;
+  message?: string;
+}
+
+interface SmokeUpdateInfo {
+  before: SmokePayloadInfo | null;
+  check?: SmokeUpdateCheckInfo;
+  install?: { kind: "failed"; message: string };
+  rolledBack?: boolean;
+}
+
 interface SmokeReport {
   ok: boolean;
   checks?: Array<{ name: string; ok: boolean; detail: string }>;
@@ -87,20 +117,34 @@ interface SmokeReport {
 }
 
 type ViewState =
-  | { kind: "progress"; step: "starting" | "readingEnvironment" | "stopping" }
+  | { kind: "progress"; step: "starting" | "readingEnvironment" | "stopping" | "updating" }
   | { kind: "failed"; reason: FailureReason }
   | { kind: "orphanBusy"; port: number; running: number; waiting: boolean };
 
 type FailureReason =
   | { kind: "portsBusy" }
   | { kind: "orphanNotStopped"; port: number }
-  | { kind: "start"; failure: Exclude<StartFailure, { kind: "stopped" }> }
+  | { kind: "start"; failure: Exclude<StartFailure, { kind: "stopped" }>; rollbackFailed?: boolean }
   | { kind: "crashedRepeatedly" };
 
 type QuitState = "running" | "confirming" | "stopping" | "done";
 
 class DesktopController {
   private readonly log = createLogger(paths.desktopLog, !app.isPackaged);
+  /** 业务包管理（仅安装版启用；开发态 builtInPayloadDir 为 null）。 */
+  private readonly payloadStore: PayloadStore | null =
+    paths.builtInPayloadDir === null
+      ? null
+      : new PayloadStore({
+          root: paths.payloadsDir,
+          builtInDir: paths.builtInPayloadDir,
+          shellLevel: DESKTOP_SHELL_LEVEL,
+          log: (line) => this.log(line),
+        });
+  /** 当前正在运行（或最近一次尝试启动）的业务包；没有 payloadStore 时为 null。 */
+  private payloadInUse: PayloadChoice | null = null;
+  /** 热更新 / 切回自带版本触发的重启期间，启动页保持显示「正在更新…」，不被 runBoot 的「正在启动」盖掉。 */
+  private updatingRestart = false;
   /** 开机自启拉起来的（Windows 带 --hidden，Mac 看 wasOpenedAtLogin）：不弹窗口。start() 里定下。 */
   private hiddenStart = process.argv.includes("--hidden");
   private readonly loginHost: LoginItemHost = {
@@ -136,7 +180,11 @@ class DesktopController {
   private skipQuitConfirm = false;
   private exitCode = 0;
   private readonly smokeReport = argumentValue("--smoke-report");
+  private readonly smokeUpdate = this.smokeReport !== null && process.argv.includes("--smoke-update");
   private smokeFinished = false;
+  private smokeUpdateInfo: SmokeUpdateInfo | null = null;
+  private smokeUpdateWaitingRestart = false;
+  private payloadRestartCount = 0;
   /** 使用者对「上次留下的服务里还有会话」的选择：stop 停掉它；wait 等会话结束（轮询中）。 */
   private orphanDecision: "stop" | "wait" | null = null;
   private doctor: { running: boolean; output: string } = { running: false, output: "" };
@@ -159,9 +207,18 @@ class DesktopController {
     openLogs: () => void shell.openPath(paths.logDir),
     updateLabel: () => {
       const state = this.updater?.current();
-      return state?.kind === "available" ? this.t().update.trayItem(state.version) : null;
+      if (state?.kind === "scheduled") return this.t().update.trayItem(state.version);
+      if (state?.kind === "available" && (state.canInstall || state.notice === undefined)) {
+        return this.t().update.trayItem(state.version);
+      }
+      return null;
     },
-    installUpdate: () => void this.updater?.install(),
+    installUpdate: () => void this.installFromDialog(),
+    checkForUpdates: () => void this.checkForUpdatesWithDialog(),
+    useBuiltIn: {
+      available: () => this.canUseBuiltInPayload(),
+      run: () => void this.useBuiltInPayload(),
+    },
     quit: () => app.quit(),
     ready: () => this.baseUrl !== null,
     devTools: !app.isPackaged || process.env["SUDUO_DESKTOP_DEVTOOLS"] === "1",
@@ -249,7 +306,7 @@ class DesktopController {
         }
       }
       if (quitting()) return;
-      this.showStartup({ kind: "progress", step: "starting" });
+      this.showStartup({ kind: "progress", step: this.updatingRestart ? "updating" : "starting" });
       await this.settleRememberedServer();
       if (quitting()) return;
       const choice = await choosePort({
@@ -271,6 +328,8 @@ class DesktopController {
       if (!quitting()) {
         this.fail({ kind: "start", failure: { kind: "spawn", message: error instanceof Error ? error.message : String(error) } });
       }
+    } finally {
+      this.updatingRestart = false;
     }
   }
 
@@ -328,37 +387,139 @@ class DesktopController {
   private async startServer(port: number): Promise<void> {
     if (this.quitState !== "running") return;
     mkdirSync(paths.dataDir, { recursive: true });
-    const server = new ServerProcess({
-      nodeBinary: paths.nodeBinary,
-      serverMain: paths.serverMain,
-      cwd: paths.serverCwd,
-      env: this.serverEnvironment(port),
-      port,
-      instanceId: this.prefs.instanceId,
-      dataDir: paths.dataDir,
-      logFile: paths.serverLog,
-      log: this.log,
+    const store = this.payloadStore;
+    const bootState: { server: ServerProcess | null; chosen: PayloadChooseResult | null } = {
+      server: null,
+      chosen: null,
+    };
+
+    const startOne = async (serverMain: string, firstStart: boolean): Promise<{ ok: true } | { ok: false; failure: StartFailure }> => {
+      if (this.quitState !== "running") return { ok: false, failure: { kind: "stopped" } };
+      const server = new ServerProcess({
+        nodeBinary: paths.nodeBinary,
+        serverMain,
+        cwd: paths.serverCwd,
+        env: this.serverEnvironment(port),
+        port,
+        instanceId: this.prefs.instanceId,
+        dataDir: paths.dataDir,
+        logFile: paths.serverLog,
+        log: this.log,
+        ...(firstStart ? { readyTimeoutMs: FIRST_START_READY_TIMEOUT_MS } : {}),
+      });
+      // 只处理当前这个服务的意外退出：被替换掉的旧服务迟到的退出事件不能把新服务的引用抹掉。
+      server.onUnexpectedExit((detail) => {
+        if (this.server === server) void this.handleCrash(detail);
+      });
+      this.server = server;
+      const result = await server.start();
+      if (!result.ok) {
+        if (this.server === server) this.server = null;
+        return result;
+      }
+      bootState.server = server;
+      return { ok: true };
+    };
+
+    const outcome = await startChosenPayload({
+      choose: () => {
+        if (store === null) {
+          return { current: { dir: "", meta: null, source: "builtIn" }, firstStart: false, fallback: null };
+        }
+        const chosen = store.choose();
+        bootState.chosen = chosen;
+        return chosen;
+      },
+      start: (choice, { firstStart }) => {
+        this.payloadInUse = store === null ? null : choice;
+        const serverMain =
+          store === null ? paths.serverMain : payloadEntry(choice.dir, paths.nodeBinary, process.platform).serverMain;
+        return startOne(serverMain, firstStart);
+      },
+      markStarted: (build) => store?.markStarted(build),
+      markFailed: (build) => store?.markFailed(build),
+      restorePending: (build) => store?.restorePending(build),
+      log: (line) => this.log(line),
     });
-    // 只处理当前这个服务的意外退出：被替换掉的旧服务迟到的退出事件不能把新服务的引用抹掉。
-    server.onUnexpectedExit((detail) => {
-      if (this.server === server) void this.handleCrash(detail);
-    });
-    this.server = server;
-    const result = await server.start();
-    if (!result.ok) {
-      if (this.server === server) this.server = null;
-      if (result.failure.kind !== "stopped" && this.quitState === "running") {
-        this.fail({ kind: "start", failure: result.failure });
+
+    if (!outcome.result.ok) {
+      if (outcome.result.failure.kind !== "stopped" && this.quitState === "running") {
+        if (this.smokeUpdateWaitingRestart && this.smokeUpdateInfo !== null) {
+          this.smokeUpdateWaitingRestart = false;
+          this.smokeUpdateInfo.rolledBack = outcome.rolledBack !== null;
+        }
+        this.refreshChrome();
+        this.fail({ kind: "start", failure: outcome.result.failure, rollbackFailed: outcome.rolledBack !== null });
       }
       return;
     }
+    const server = bootState.server;
     // 正在退出：服务交给退出流程去停（它会在 boot 收尾后再停一次手里的服务）。
-    if (this.quitState !== "running" || this.server !== server) return;
+    if (this.quitState !== "running" || server === null || this.server !== server) return;
+    if (store !== null && this.updater?.busy() !== true) {
+      const fallback = bootState.chosen?.fallback ?? null;
+      const keep = fallback?.source === "downloaded" && fallback.meta !== null ? [fallback.meta.build] : [];
+      store.cleanup(keep);
+    }
     this.prefs = { ...this.prefs, port, serverPid: server.pid };
     this.savePrefs();
     this.setBaseUrl(server.baseUrl);
     await this.loadApp(server.baseUrl);
-    if (this.smokeReport !== null) void this.runSmoke(server.baseUrl);
+    if (outcome.rolledBack !== null && this.smokeReport === null) {
+      const failedVersion = outcome.rolledBack.failed.meta?.version ?? this.version();
+      const usedVersion = outcome.used.meta?.version ?? this.version();
+      void this.showRollbackDialog(failedVersion, usedVersion);
+    }
+    if (this.smokeReport !== null) void this.handleSmokeLoaded(server.baseUrl, outcome.rolledBack !== null);
+  }
+
+  private async handleSmokeLoaded(baseUrl: string, rolledBack: boolean): Promise<void> {
+    try {
+      if (this.smokeUpdate && this.smokeUpdateInfo === null) {
+        this.smokeUpdateInfo = { before: this.smokePayload() };
+        // 等当前这一轮 boot() 清掉 bootPromise，避免 install() 触发换包重启时被重入保护跳过。
+        if (this.bootPromise !== null) await this.bootPromise;
+        if (this.quitState !== "running" || this.smokeFinished) return;
+        const updater = this.updater;
+        if (updater !== null) {
+          const checkState = await updater.check(true);
+          if (this.quitState !== "running" || this.smokeFinished) return;
+          this.smokeUpdateInfo.check = summarizeUpdateState(checkState);
+          if (checkState.kind === "available" && checkState.mode === "hot") {
+            const restartsBefore = this.payloadRestartCount;
+            this.smokeUpdateWaitingRestart = true;
+            await updater.install();
+            if (this.payloadRestartCount > restartsBefore) return;
+            this.smokeUpdateWaitingRestart = false;
+            if (this.quitState !== "running" || this.smokeFinished) return;
+            const after = updater.current();
+            if (after.kind === "failed") {
+              this.smokeUpdateInfo.install = { kind: "failed", message: after.message };
+            }
+          }
+        }
+        await this.runSmoke(baseUrl);
+        return;
+      }
+      if (this.smokeUpdateWaitingRestart && this.smokeUpdateInfo !== null) {
+        this.smokeUpdateWaitingRestart = false;
+        this.smokeUpdateInfo.rolledBack = rolledBack;
+      }
+      await this.runSmoke(baseUrl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`smoke flow failed: ${message}`);
+      await this.finishSmoke({ ok: false, failure: message });
+    }
+  }
+
+  private smokePayload(): SmokePayloadInfo | null {
+    if (this.payloadStore === null || this.payloadInUse === null) return null;
+    return {
+      source: this.payloadInUse.source,
+      build: this.payloadInUse.meta?.build ?? null,
+      version: this.payloadInUse.meta?.version ?? null,
+    };
   }
 
   /** 冒烟：窗口载入了本机服务页面、健康检查是自己的服务、自检里 Node / SQLite / Codex 三项通过。 */
@@ -396,6 +557,9 @@ class DesktopController {
       packaged: app.isPackaged,
       dataDir: paths.dataDir,
       codexBin: paths.codexBin,
+      payload: this.smokePayload(),
+      payloadState: this.payloadStore === null ? null : this.payloadStore.state(),
+      ...(this.smokeUpdateInfo !== null ? { update: this.smokeUpdateInfo } : {}),
     };
     try {
       writeFileSync(this.smokeReport, JSON.stringify(body, null, 2) + "\n");
@@ -538,7 +702,12 @@ class DesktopController {
     const t = desktopMessages(locale).startup;
     const view = this.view;
     if (view.kind === "progress") {
-      const message = { starting: t.starting, readingEnvironment: t.readingEnvironment, stopping: t.stopping }[view.step];
+      const message = {
+        starting: t.starting,
+        readingEnvironment: t.readingEnvironment,
+        stopping: t.stopping,
+        updating: t.updating,
+      }[view.step];
       return { locale, kind: "progress", title: t.title, message };
     }
     if (view.kind === "orphanBusy") {
@@ -555,17 +724,24 @@ class DesktopController {
             ],
       };
     }
+    const actions: NonNullable<StartupView["actions"]> = [
+      { id: "retry", label: t.retry, primary: true },
+      { id: "openLogs", label: t.openLogs },
+      { id: "runDoctor", label: this.doctor.running ? t.doctorRunning : t.runDoctor, disabled: this.doctor.running },
+    ];
+    if (this.updater?.canCheck() === true) {
+      actions.push({ id: "checkUpdate", label: t.checkUpdate });
+    }
+    if (this.canUseBuiltInPayload()) {
+      actions.push({ id: "useBuiltIn", label: t.useBuiltIn });
+    }
     return {
       locale,
       kind: "failed",
       title: t.failedTitle,
       message: this.failureMessage(view.reason, desktopMessages(locale)),
       logHint: t.logHint(paths.serverLog),
-      actions: [
-        { id: "retry", label: t.retry, primary: true },
-        { id: "openLogs", label: t.openLogs },
-        { id: "runDoctor", label: this.doctor.running ? t.doctorRunning : t.runDoctor, disabled: this.doctor.running },
-      ],
+      actions,
       doctorOutput: this.doctor.output,
     };
   }
@@ -581,10 +757,13 @@ class DesktopController {
         return t.reasons.crashedRepeatedly;
       case "start": {
         const failure = reason.failure;
-        if (failure.kind === "spawn") return t.reasons.spawnFailed(failure.message);
-        if (failure.kind === "timeout") return t.reasons.timeout(failure.seconds);
-        const detail = failure.signal !== null ? t.exitSignal(failure.signal) : t.exitCode(failure.code ?? -1);
-        return t.reasons.exited(detail);
+        const base =
+          failure.kind === "spawn"
+            ? t.reasons.spawnFailed(failure.message)
+            : failure.kind === "timeout"
+              ? t.reasons.timeout(failure.seconds)
+              : t.reasons.exited(failure.signal !== null ? t.exitSignal(failure.signal) : t.exitCode(failure.code ?? -1));
+        return reason.rollbackFailed === true ? `${base} ${t.rollbackFailedNote}` : base;
       }
     }
   }
@@ -602,6 +781,12 @@ class DesktopController {
         return;
       case "runDoctor":
         if (this.view.kind === "failed") void this.runDoctor();
+        return;
+      case "checkUpdate":
+        if (this.view.kind === "failed") void this.checkForUpdatesWithDialog();
+        return;
+      case "useBuiltIn":
+        if (this.view.kind === "failed") void this.useBuiltInPayload();
         return;
       case "stopOrphan":
         if (this.view.kind !== "orphanBusy") return;
@@ -636,7 +821,11 @@ class DesktopController {
         if (text.length < 64 * 1024) text += chunk.toString("utf8");
       };
       try {
-        const child = spawn(paths.doctor.command, [...paths.doctor.args, "--port", String(port)], {
+        const doctor =
+          this.payloadInUse !== null
+            ? payloadEntry(this.payloadInUse.dir, paths.nodeBinary, process.platform).doctor
+            : paths.doctor;
+        const child = spawn(doctor.command, [...doctor.args, "--port", String(port)], {
           cwd: paths.clientRoot ?? paths.dataDir,
           env,
           windowsHide: true,
@@ -849,14 +1038,42 @@ class DesktopController {
     });
   }
 
-  /** 应用内更新（D3，技术设计 §4.3）。 */
+  /** 应用内更新（D3 / 热更新，技术设计 §5.2）。 */
   private createUpdater(): DesktopUpdater {
     const text = () => this.t().update;
+    const feedUrl = process.env["SUDUO_DESKTOP_UPDATE_FEED"] || null;
+    const overrideKey = !app.isPackaged ? process.env["SUDUO_DESKTOP_UPDATE_KEY"] || null : null;
+    const publicKeys = overrideKey !== null ? [overrideKey] : UPDATE_PUBLIC_KEYS;
+    const allowInsecureUrl = !app.isPackaged && feedUrl !== null;
+    const store = this.payloadStore;
+    const hot =
+      store !== null && store.builtIn() !== null && paths.baseModulesDir !== null
+        ? createHotUpdateBackend({
+            store,
+            fetch: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+            feedUrl,
+            publicKeys,
+            allowInsecureUrl,
+            skipChannelCheck: !app.isPackaged && feedUrl !== null,
+            modulesFrom: paths.baseModulesDir,
+            currentBuild: () => this.businessMeta()?.build ?? null,
+            log: (line) => this.log(line),
+            text: () => text().hot,
+          })
+        : null;
     return new DesktopUpdater({
-      backend: createUpdateBackend({ packaged: app.isPackaged, feedUrl: process.env["SUDUO_DESKTOP_UPDATE_FEED"] || null, log: (line) => this.log(line) }),
+      backend: createUpdateBackend({ packaged: app.isPackaged, feedUrl, log: (line) => this.log(line) }),
+      hot,
+      channel: () => this.prefs.updateChannel,
       canInstall: process.platform === "win32",
-      releasePage: (version) => `https://github.com/Im-Sue/suduo-workbench/releases/tag/v${version}`,
-      openExternal: (url) => void shell.openExternal(url),
+      releasePage: (version) => `https://github.com/wukong988/suduo-workbench/releases/tag/v${version}`,
+      openExternal: (url) => {
+        if (isExternalOpenable(url)) {
+          void shell.openExternal(url);
+        } else {
+          this.log(`refused to open non-external update url: ${url}`);
+        }
+      },
       emit: (state) => this.emitUpdateState(state),
       confirmInstall: async () => {
         const running = this.server === null ? 0 : await this.server.runningSessions();
@@ -864,9 +1081,7 @@ class DesktopController {
         this.showWindow();
         const t = text();
         const options: MessageBoxOptions = { type: "warning", buttons: [t.confirmInstall, t.cancel], defaultId: 1, cancelId: 1, message: t.confirmMessage(running), detail: t.confirmDetail };
-        const window = this.window;
-        const { response } =
-          window === null || window.isDestroyed() ? await dialog.showMessageBox(options) : await dialog.showMessageBox(window, options);
+        const { response } = await this.showMessageBox(options);
         return response === 0;
       },
       quitAndInstall: (install) => {
@@ -877,9 +1092,162 @@ class DesktopController {
         void this.requestQuit();
         return true;
       },
+      confirmApply: async () => {
+        const running = this.server === null ? 0 : await this.server.runningSessions();
+        if (running === 0) return "now";
+        this.showWindow();
+        const t = text();
+        const options: MessageBoxOptions = {
+          type: "warning",
+          buttons: [t.applyNow, t.applyLater, t.cancel],
+          defaultId: 1,
+          cancelId: 2,
+          message: t.confirmMessage(running),
+          detail: t.hotConfirmDetail,
+        };
+        const { response } = await this.showMessageBox(options);
+        if (response === 0) return "now";
+        if (response === 1) return "later";
+        return "cancel";
+      },
+      applyNow: (build) => {
+        if (this.quitState !== "running" || store === null) return false;
+        store.schedule(build);
+        this.restartForPayloadChange();
+        return true;
+      },
+      scheduleApply: (build) => {
+        store?.schedule(build);
+        // 有了等着下次启动换的构建，「改用安装包自带的版本…」就该能点：应用菜单不像托盘那样跟着更新状态重画。
+        this.refreshChrome();
+      },
       log: (line) => this.log(line),
       text: () => text(),
     });
+  }
+
+  /** 热更新或切回自带版本：显示「正在更新…」，清空重启退避历史，重启本机服务。 */
+  private restartForPayloadChange(): void {
+    this.payloadRestartCount += 1;
+    this.restartHistory.length = 0;
+    const restart = () => {
+      if (this.quitState !== "running") return;
+      this.updatingRestart = true;
+      this.showStartup({ kind: "progress", step: "updating" });
+      void this.boot();
+    };
+    // boot() 同一时间只跑一个：正好有一轮启动在进行（例如崩溃后的自动重启）时接在它后面，
+    // 否则这次重启会被当成重复调用丢掉，新业务包要到下次启动才生效，界面上却没有任何说明。
+    const inFlight = this.bootPromise;
+    if (inFlight === null) restart();
+    else void inFlight.finally(restart);
+  }
+
+  /** 新业务包首次启动失败并退回成功后，用系统对话框告知使用者（R10）。 */
+  private async showRollbackDialog(failedVersion: string, fallbackVersion: string): Promise<void> {
+    const t = this.t().update.rollbackDialog;
+    const { response } = await this.showMessageBox({
+      type: "warning",
+      buttons: [t.openLogs, t.ok],
+      defaultId: 1,
+      cancelId: 1,
+      message: t.message(failedVersion, fallbackVersion),
+      detail: t.detail,
+    });
+    if (response === 0) {
+      mkdirSync(paths.logDir, { recursive: true });
+      void shell.openPath(paths.logDir);
+    }
+  }
+
+  /** 停用已下载的业务包、改用安装包自带版本（R11）：先确认再重启本机服务。 */
+  private async useBuiltInPayload(): Promise<void> {
+    if (!this.canUseBuiltInPayload() || this.payloadStore === null || this.quitState !== "running") return;
+    const running = this.server === null ? 0 : await this.server.runningSessions();
+    this.showWindow();
+    const t = this.t().update.useBuiltInConfirm;
+    const { response } = await this.showMessageBox({
+      type: "warning",
+      buttons: [t.confirm, this.t().update.cancel],
+      defaultId: 1,
+      cancelId: 1,
+      message: t.message,
+      detail: running > 0 ? t.detailWithSessions(running) : t.detail,
+    });
+    if (response !== 0 || this.quitState !== "running") return;
+    this.payloadStore.useBuiltIn();
+    this.updater?.reset();
+    this.restartForPayloadChange();
+  }
+
+  /** 不经过页面的「检查更新…」入口（帮助菜单、托盘菜单、失败页）：结果用系统对话框告知。 */
+  private async checkForUpdatesWithDialog(): Promise<void> {
+    if (this.updater === null) return;
+    const state = await this.updater.check(true);
+    const t = this.t().update.checkDialog;
+    if (state.kind === "upToDate") {
+      await this.showMessageBox({ type: "info", buttons: [t.ok], defaultId: 0, message: t.upToDate(this.businessVersion()) });
+      return;
+    }
+    if (state.kind === "available") {
+      if (!state.canInstall && state.notice !== undefined) {
+        await this.showMessageBox({
+          type: "info",
+          buttons: [t.ok],
+          defaultId: 0,
+          message: t.available(state.version),
+          detail: state.notice,
+        });
+        return;
+      }
+      const { response } = await this.showMessageBox({
+        type: "info",
+        buttons: [t.update, t.later],
+        defaultId: 0,
+        cancelId: 1,
+        message: t.available(state.version),
+        detail: state.mode === "hot" ? t.hotDetail : t.fullDetail,
+      });
+      if (response === 0) await this.installFromDialog();
+      return;
+    }
+    if (state.kind === "scheduled") {
+      const { response } = await this.showMessageBox({
+        type: "info",
+        buttons: [t.update, t.later],
+        defaultId: 0,
+        cancelId: 1,
+        message: t.scheduled(state.version),
+      });
+      if (response === 0) await this.installFromDialog();
+      return;
+    }
+    if (state.kind === "downloading") {
+      await this.showMessageBox({ type: "info", buttons: [t.ok], defaultId: 0, message: t.downloading(state.version) });
+      return;
+    }
+    if (state.kind === "failed") {
+      await this.showMessageBox({ type: "warning", buttons: [t.ok], defaultId: 0, message: state.message });
+    }
+  }
+
+  /**
+   * 从系统对话框里点的「更新」：失败状态只推给应用页面，失败页上、窗口收起时看不到，所以等它结束，
+   * 没成功就再用对话框说一次原因。
+   */
+  private async installFromDialog(): Promise<void> {
+    if (this.updater === null) return;
+    await this.updater.install();
+    const after = this.updater.current();
+    if (after.kind !== "failed") return;
+    await this.showMessageBox({ type: "warning", buttons: [this.t().update.checkDialog.ok], defaultId: 0, message: after.message });
+  }
+
+  private showMessageBox(options: MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
+    const window = this.window;
+    return window === null || window.isDestroyed() || !window.isVisible()
+      ? dialog.showMessageBox(options)
+      : dialog.showMessageBox(window, options);
   }
 
   private emitUpdateState(state: DesktopUpdateState): void {
@@ -925,8 +1293,12 @@ class DesktopController {
     const fromStartup = (event: IpcMainEvent | IpcMainInvokeEvent) => isStartupUrl(senderUrl(event), this.startupUrl);
     ipcMain.handle(IPC.info, (event): SuDuoDesktopInfo => {
       if (!fromApp(event)) throw new Error("untrusted sender");
+      const meta = this.businessMeta();
+      const shellVersion = this.version();
       return {
-        version: this.version(),
+        version: meta?.version ?? shellVersion,
+        shellVersion,
+        ...(meta !== null ? { build: meta.build, commit: meta.commit } : {}),
         platform: process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux",
         arch: process.arch,
         baseUrl: this.baseUrl ?? "",
@@ -955,6 +1327,14 @@ class DesktopController {
       if (typeof value["autoCheckUpdates"] === "boolean") {
         this.prefs = { ...this.prefs, autoCheckUpdates: value["autoCheckUpdates"] };
         this.savePrefs();
+      }
+      const updateChannel = value["updateChannel"];
+      if (typeof updateChannel === "string" && (DESKTOP_UPDATE_CHANNELS as readonly string[]).includes(updateChannel)) {
+        const nextChannel = updateChannel as DesktopUpdateChannel;
+        const changed = nextChannel !== this.prefs.updateChannel;
+        this.prefs = { ...this.prefs, updateChannel: nextChannel };
+        this.savePrefs();
+        if (changed) this.updater?.channelChanged();
       }
       const openAtLogin = value["openAtLogin"];
       if (typeof openAtLogin === "boolean") {
@@ -1027,7 +1407,23 @@ class DesktopController {
     if (this.window !== null && !this.window.isDestroyed() && isStartupUrl(this.window.webContents.getURL(), this.startupUrl)) {
       this.window.webContents.send(IPC.startupView, this.renderView());
     }
-    app.setAboutPanelOptions({ applicationName: "SuDuo", applicationVersion: this.version(), copyright: "PolyForm Noncommercial 1.0.0" });
+    const shellVersion = this.version();
+    const businessVersion = this.businessVersion();
+    const applicationVersion =
+      businessVersion === shellVersion ? businessVersion : t.menu.aboutVersion(businessVersion, shellVersion);
+    app.setAboutPanelOptions({ applicationName: "SuDuo", applicationVersion, copyright: "PolyForm Noncommercial 1.0.0" });
+  }
+
+  private canUseBuiltInPayload(): boolean {
+    return canUseBuiltInPayload(this.payloadInUse, this.payloadStore === null ? null : this.payloadStore.state());
+  }
+
+  private businessMeta(): PayloadMeta | null {
+    return this.payloadInUse?.meta ?? this.payloadStore?.builtIn() ?? null;
+  }
+
+  private businessVersion(): string {
+    return this.businessMeta()?.version ?? this.version();
   }
 
   private version(): string {
@@ -1041,7 +1437,12 @@ class DesktopController {
   }
 
   private preferencesDto(): DesktopPreferencesDto {
-    return { openAtLogin: this.prefs.openAtLogin, openAtLoginStatus: loginItemStatus(this.loginHost), autoCheckUpdates: this.prefs.autoCheckUpdates };
+    return {
+      openAtLogin: this.prefs.openAtLogin,
+      openAtLoginStatus: loginItemStatus(this.loginHost),
+      autoCheckUpdates: this.prefs.autoCheckUpdates,
+      updateChannel: this.prefs.updateChannel,
+    };
   }
 
   private savePrefs(): void {
@@ -1051,6 +1452,23 @@ class DesktopController {
       this.log(`could not save preferences: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+}
+
+function summarizeUpdateState(state: DesktopUpdateState): SmokeUpdateCheckInfo {
+  const summary: SmokeUpdateCheckInfo = { kind: state.kind };
+  if (state.kind === "available") {
+    if (state.mode !== undefined) summary.mode = state.mode;
+    summary.version = state.version;
+    if (state.build !== undefined) summary.build = state.build;
+  } else if (state.kind === "scheduled") {
+    summary.version = state.version;
+    if (state.build !== undefined) summary.build = state.build;
+  } else if (state.kind === "downloading") {
+    summary.version = state.version;
+  } else if (state.kind === "failed") {
+    summary.message = state.message;
+  }
+  return summary;
 }
 
 /** 发送方所在框架的地址；拿不到（框架已销毁）时返回空串，不回退到整个页面的地址，交给调用方当成不可信。 */

@@ -7,7 +7,7 @@ import { currentLocale } from "../../i18n/locale.js";
  */
 export const LICENSE_NAME = "PolyForm Noncommercial 1.0.0";
 
-const REPOSITORY_FILES = "https://github.com/Im-Sue/suduo-workbench/blob/main";
+const REPOSITORY_FILES = "https://github.com/wukong988/suduo-workbench/blob/main";
 
 export function licenseLinks(locale: Locale = currentLocale()) {
   return {

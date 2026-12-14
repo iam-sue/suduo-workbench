@@ -275,11 +275,22 @@ export const settingsAgent = {
     },
     updates: {
       title: "更新",
-      description: "有新版本时在窗口顶部提示，只提示不强制。Windows 可以在应用里下载安装；Mac 的试用版打开下载页，下载后替换。",
-      auto: "自动检查（启动后和每天一次）",
+      description: "有新版本时在窗口顶部提示，只提示不强制。多数更新只换 SuDuo 自己的代码：点「更新」后下载几 MB，本机服务重启几秒就好，不用重装。需要完整安装包的版本，Windows 可以在应用里下载安装；Mac 的试用版打开下载页，下载后替换。",
+      auto: "自动检查（启动后一次，之后正式通道每天、预览通道每小时一次）",
       check: "检查更新",
+      channel: {
+        label: "更新通道",
+        stable: "正式",
+        preview: "预览",
+        hint: "预览通道是主分支上的最新构建，更新更勤，可能不稳定。切换后不会立刻换版本，也不会降级。",
+      },
       upToDate: "已是最新版本。",
       available: (version: string) => `SuDuo ${version} 可用。`,
+      availableHot: (version: string, size: string | null) =>
+        size === null ? `SuDuo ${version} 可用` : `SuDuo ${version} 可用（约 ${size}）`,
+      availableNotice: (version: string, notice: string) => `SuDuo ${version} 可用 · ${notice}`,
+      scheduled: (version: string) => `SuDuo ${version} 已下载，下次启动时生效`,
+      applyNow: "现在更新",
       install: "更新",
       download: "去下载",
       downloading: (percent: number) => `正在下载…${String(percent)}%`,
@@ -297,7 +308,9 @@ export const settingsAgent = {
     },
     version: {
       title: "版本",
-      value: (version: string, platform: string, arch: string) => `SuDuo ${version}（${platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform} · ${arch}）`,
+      value: (version: string, platform: string, arch: string, shellVersion?: string) =>
+        `SuDuo ${version}（${platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform} · ${arch}）${shellVersion !== undefined && shellVersion !== version ? `，安装包 ${shellVersion}` : ""}`,
+      build: (time: string, commit?: string) => (commit ? `构建 ${time}（UTC）· ${commit}` : `构建 ${time}（UTC）`),
     },
   },
   notifications: {

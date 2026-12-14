@@ -1,0 +1,34 @@
+{
+  "shellLevel": 1,
+  "bridge": [
+    "checkForUpdates",
+    "getPreferences",
+    "getUpdateState",
+    "info",
+    "installUpdate",
+    "onUpdateState",
+    "openDirectory",
+    "reopen",
+    "setBadgeCount",
+    "setLocale",
+    "setPreferences",
+    "showWindow"
+  ],
+  "serverEnv": {
+    "set": [
+      "SUDUO_CODEX_BIN",
+      "SUDUO_DATA_DIR",
+      "SUDUO_HOST",
+      "SUDUO_IDLE_EXIT_MS",
+      "SUDUO_INSTANCE_ID",
+      "SUDUO_LOG_LEVEL",
+      "SUDUO_PID_FILE",
+      "SUDUO_PORT",
+      "SUDUO_RUN_MODE"
+    ],
+    "passThrough": [
+      "SUDUO_CODEX_HOME",
+      "SUDUO_LOCALE"
+    ]
+  }
+}

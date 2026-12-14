@@ -25,6 +25,8 @@ function setup(options: { backend?: Partial<UpdateBackend> | null; canInstall?: 
         };
   const updater = new DesktopUpdater({
     backend,
+    hot: null,
+    channel: () => "stable",
     canInstall: options.canInstall ?? true,
     releasePage: (version) => `https://example.test/releases/tag/v${version}`,
     openExternal: (url) => opened.push(url),
@@ -36,8 +38,11 @@ function setup(options: { backend?: Partial<UpdateBackend> | null; canInstall?: 
       install();
       return true;
     },
+    confirmApply: async () => "now",
+    applyNow: () => true,
+    scheduleApply: () => undefined,
     log: () => undefined,
-    text: () => ({ devBuild: "dev", failed: (reason) => `failed: ${reason}` }),
+    text: () => ({ devBuild: "dev", failed: (reason) => `failed: ${reason}`, previewNeedsInstaller: "preview needs installer" }),
     schedule: (run, ms) => {
       const timer = { run, ms, cancelled: false };
       timers.push(timer);

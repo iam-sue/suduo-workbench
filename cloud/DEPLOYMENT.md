@@ -29,7 +29,7 @@ or Docker's official packages: <https://docs.docker.com/engine/install/ubuntu/>.
 ## 2. Get the code
 
 ```bash
-git clone https://github.com/Im-Sue/suduo-workbench.git
+git clone https://github.com/wukong988/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # the latest release tag
 cd cloud

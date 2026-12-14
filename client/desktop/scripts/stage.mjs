@@ -2,7 +2,8 @@
 // "安装包内布局", decision 3). electron-builder then packs `app/` into app.asar and copies `resources/*` next to it.
 //   app/                       the shell: package.json, dist/ (main, preload, startup page), assets/
 //   resources/suduo/           local service bundle (server/dist/main.mjs, doctor.mjs, migrations), web/dist,
-//                              node_modules/better-sqlite3 (prebuild for the bundled Node's ABI), node_modules/ssh2 and its deps
+//                              payload.json, node_modules/better-sqlite3 (prebuild for the bundled Node's ABI),
+//                              node_modules/ssh2 and its deps
 //   resources/node/            official Node binary
 //   resources/codex/<triple>/  Codex vendor directory, unchanged (binaries keep their publisher signatures)
 //   resources/licenses/        SuDuo licence, third-party notices, licences of the bundled runtimes
@@ -10,11 +11,12 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { CODEX_VERSION, targetFor } from "./assets.mjs";
 import { clientRoot, ensureAssets } from "./fetch-assets.mjs";
+import { collectServiceModules, payloadMeta } from "./payload-lib.mjs";
 
 const desktopRoot = join(clientRoot, "desktop");
 const repoRoot = resolve(clientRoot, "..");
@@ -39,7 +41,10 @@ export async function stage(platform, arch, { offline = false } = {}) {
   mkdirSync(work, { recursive: true });
 
   stageShell(appDir);
-  await stageService(join(resources, "suduo"), assets.betterSqlite3, target);
+  const suDuoDir = join(resources, "suduo");
+  const meta = payloadMeta({ clientRoot });
+  await buildPayload(suDuoDir, meta);
+  stageServiceModules(join(suDuoDir, "node_modules"), assets.betterSqlite3, target);
   stageNode(join(resources, "node"), assets.node, work, target);
   stageCodex(join(resources, "codex"), assets.codex, work, target);
   await stageLicenses(join(resources, "licenses"), work, target);
@@ -84,8 +89,15 @@ function stageShell(appDir) {
   );
 }
 
-async function stageService(suDuoDir, betterSqlite3Archive, target) {
-  const serverDist = join(suDuoDir, "server", "dist");
+/**
+ * Builds the platform-independent hot-update payload into `payloadDir`:
+ * bundled server/dist (main.mjs, doctor.mjs, migrations), web/dist, and payload.json.
+ */
+export async function buildPayload(payloadDir, meta = payloadMeta({ clientRoot })) {
+  for (const output of [join(clientRoot, "server", "dist", "main.js"), join(clientRoot, "web", "dist", "index.html")]) {
+    if (!existsSync(output)) throw new Error(`Missing ${output}; run \`pnpm build\` in client/ first.`);
+  }
+  const serverDist = join(payloadDir, "server", "dist");
   mkdirSync(serverDist, { recursive: true });
   // Same bundling as the retired Windows installer (verified there): ESM, Node 24, better-sqlite3 left external,
   // and a `require` shim for the few CommonJS dependencies that call it.
@@ -106,40 +118,33 @@ async function stageService(suDuoDir, betterSqlite3Archive, target) {
   await build({ ...common, entryPoints: [join(clientRoot, "scripts", "doctor.ts")], outfile: join(serverDist, "doctor.mjs") });
   // Migrations are read next to the bundle (new URL("./migrations/…", import.meta.url)); copy the whole folder.
   cpSync(join(clientRoot, "server", "src", "infrastructure", "db", "migrations"), join(serverDist, "migrations"), { recursive: true });
-  cpSync(join(clientRoot, "web", "dist"), join(suDuoDir, "web", "dist"), { recursive: true });
-
-  const modules = join(suDuoDir, "node_modules");
-  const serverRequire = createRequire(join(clientRoot, "server", "package.json"));
-  const betterSource = packageRoot(serverRequire, "better-sqlite3");
-  const betterTarget = join(modules, "better-sqlite3");
-  mkdirSync(betterTarget, { recursive: true });
-  cpSync(join(betterSource, "lib"), join(betterTarget, "lib"), { recursive: true });
-  for (const file of ["package.json", "LICENSE", "README.md"]) {
-    if (existsSync(join(betterSource, file))) cpSync(join(betterSource, file), join(betterTarget, file));
-  }
-  // The prebuild for the bundled Node's ABI and the target platform (not the one installed for this machine).
-  extract(betterSqlite3Archive, betterTarget);
-  const addon = join(betterTarget, "build", "Release", "better_sqlite3.node");
-  assertBinary(addon, target, "better_sqlite3.node");
-  const betterRequire = createRequire(join(betterSource, "package.json"));
-  copyPackage(betterRequire, "bindings", join(modules, "bindings"));
-  const bindingsRequire = createRequire(join(packageRoot(betterRequire, "bindings"), "package.json"));
-  copyPackage(bindingsRequire, "file-uri-to-path", join(modules, "file-uri-to-path"));
-  copyPackageTree(serverRequire, "ssh2", modules);
+  cpSync(join(clientRoot, "web", "dist"), join(payloadDir, "web", "dist"), { recursive: true });
+  writeFileSync(join(payloadDir, "payload.json"), JSON.stringify(meta, null, 2) + "\n");
+  return meta;
 }
 
 /**
- * 留在包外的纯 JS 包连同它的运行依赖（dependencies）平铺复制进 node_modules。可选依赖不复制：ssh2 的 cpu-features 与
- * 自带的加密原生模块都没有构建（client/package.json 的 ignoredBuiltDependencies），ssh2 在 try/catch 里加载它们、缺了就退回纯 JS。
+ * Stages the external runtime modules (better-sqlite3 with its target prebuild, bindings, file-uri-to-path,
+ * and ssh2 with its recursive dependencies) into `modulesDir`. The package set is computed by collectServiceModules
+ * so it stays identical to the base fingerprint.
  */
-function copyPackageTree(requireFrom, name, modules, seen = new Set()) {
-  if (seen.has(name)) return;
-  seen.add(name);
-  const root = packageRoot(requireFrom, name);
-  cpSync(root, join(modules, name), { recursive: true, dereference: true });
-  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const ownRequire = createRequire(join(root, "package.json"));
-  for (const dependency of Object.keys(manifest.dependencies ?? {})) copyPackageTree(ownRequire, dependency, modules, seen);
+export function stageServiceModules(modulesDir, betterSqlite3Archive, target) {
+  for (const pkg of collectServiceModules(clientRoot)) {
+    const destination = join(modulesDir, pkg.name);
+    if (pkg.name === "better-sqlite3") {
+      mkdirSync(destination, { recursive: true });
+      cpSync(join(pkg.root, "lib"), join(destination, "lib"), { recursive: true });
+      for (const file of ["package.json", "LICENSE", "README.md"]) {
+        if (existsSync(join(pkg.root, file))) cpSync(join(pkg.root, file), join(destination, file));
+      }
+      // The prebuild for the bundled Node's ABI and the target platform (not the one installed for this machine).
+      extract(betterSqlite3Archive, destination);
+      const addon = join(destination, "build", "Release", "better_sqlite3.node");
+      assertBinary(addon, target, "better_sqlite3.node");
+    } else {
+      cpSync(pkg.root, destination, { recursive: true, dereference: true });
+    }
+  }
 }
 
 function stageNode(nodeDir, archive, work, target) {
@@ -189,14 +194,6 @@ async function stageLicenses(licenseDir, work, target) {
   mkdirSync(join(licenseDir, "electron"), { recursive: true });
   cpSync(join(extractDir, "LICENSE"), join(licenseDir, "electron", "LICENSE"));
   cpSync(join(extractDir, "LICENSES.chromium.html"), join(licenseDir, "electron", "LICENSES.chromium.html"));
-}
-
-function packageRoot(requireFrom, name) {
-  return dirname(requireFrom.resolve(`${name}/package.json`));
-}
-
-function copyPackage(requireFrom, name, destination) {
-  cpSync(packageRoot(requireFrom, name), destination, { recursive: true, dereference: true });
 }
 
 /**

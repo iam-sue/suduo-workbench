@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { DesktopPreferencesDto, DesktopUpdateState } from "@suduo/client-contracts";
+import type { DesktopPreferencesDto, DesktopUpdateChannel, DesktopUpdateState } from "@suduo/client-contracts";
 import { ExternalLinkIcon, FolderOpenIcon, InfoIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { desktopBridge } from "../../../desktop/bridge.js";
+import { formatBuildTime, formatUpdateSize } from "../../../desktop/update-format.js";
 import { useDesktopUpdate } from "../../../desktop/update.js";
 import { reportFailure } from "../../../feedback/report.js";
 import { useT } from "../../../i18n/provider.js";
@@ -12,8 +14,8 @@ import { rowDescId, rowLabelId, SaveStatus, SettingsRow, SettingsSection, useSav
 const DESKTOP_KEYS = { info: ["desktop", "info"] as const, preferences: ["desktop", "preferences"] as const };
 
 /**
- * 设置 → 桌面应用（桌面应用 D2）：开机自启（默认关）、本机地址、数据与日志目录、版本。只在安装版里出现
- * （分组导航按桥是否存在决定）；更新相关的设置随 D3 加。
+ * 设置 → 桌面应用（桌面应用 D2 / D3 / 热更新 H4）：开机自启（默认关）、更新与通道、本机地址、数据与日志目录、版本。
+ * 只在安装版里出现（分组导航按桥是否存在决定）。
  */
 export function DesktopSection() {
   const t = useT();
@@ -51,7 +53,18 @@ export function DesktopSection() {
         .then((next) => queryClient.setQueryData<DesktopPreferencesDto>(DESKTOP_KEYS.preferences, next))
         .catch((cause: unknown) => reportFailure(cause, { surface: "action" })),
     );
+  const setUpdateChannel = (updateChannel: DesktopUpdateChannel) =>
+    trackUpdate(() =>
+      bridge
+        .setPreferences({ updateChannel })
+        .then((next) => {
+          queryClient.setQueryData<DesktopPreferencesDto>(DESKTOP_KEYS.preferences, next);
+          void bridge.checkForUpdates();
+        })
+        .catch((cause: unknown) => reportFailure(cause, { surface: "action" })),
+    );
   const status = preferences.data?.openAtLoginStatus;
+  const buildTime = formatBuildTime(info.data?.build);
 
   return (
     <SettingsSection id="desktop" description={text.description}>
@@ -93,6 +106,30 @@ export function DesktopSection() {
               {text.updates.check}
             </Button>
           </div>
+          {preferences.data?.updateChannel === undefined ? null : (
+            <div className="flex flex-col gap-1.5 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span id={rowLabelId("desktop-update-channel")} className="text-small text-muted-foreground">
+                  {text.updates.channel.label}
+                </span>
+                <SegmentedControl
+                  size="sm"
+                  aria-labelledby={rowLabelId("desktop-update-channel")}
+                  aria-describedby={rowDescId("desktop-update-channel")}
+                  value={preferences.data.updateChannel}
+                  options={[
+                    { value: "stable", label: text.updates.channel.stable },
+                    { value: "preview", label: text.updates.channel.preview },
+                  ]}
+                  onValueChange={(next) => setUpdateChannel(next)}
+                  data-testid="desktop-update-channel"
+                />
+              </div>
+              <span id={rowDescId("desktop-update-channel")} className="text-caption text-muted-foreground">
+                {text.updates.channel.hint}
+              </span>
+            </div>
+          )}
           {update === null ? null : <UpdateStatus state={update} />}
         </div>
       </SettingsRow>
@@ -128,16 +165,23 @@ export function DesktopSection() {
 
       <SettingsRow anchor="desktop-version" title={text.version.title}>
         {info.data === undefined ? null : (
-          <span className="text-small text-muted-foreground" data-testid="desktop-version">
-            {text.version.value(info.data.version, info.data.platform, info.data.arch)}
-          </span>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-small text-muted-foreground" data-testid="desktop-version">
+              {text.version.value(info.data.version, info.data.platform, info.data.arch, info.data.shellVersion)}
+            </span>
+            {buildTime === null ? null : (
+              <span className="text-caption text-muted-foreground" data-testid="desktop-build">
+                {text.version.build(buildTime, info.data.commit)}
+              </span>
+            )}
+          </div>
         )}
       </SettingsRow>
     </SettingsSection>
   );
 }
 
-/** 手动检查的结果（有新版本时给「更新」/「去下载」）。 */
+/** 手动检查的结果（有新版本时给「更新」/「去下载」；有 notice 时只说明；scheduled 给「现在更新」）。 */
 function UpdateStatus({ state }: { state: DesktopUpdateState }) {
   const text = useT().settingsAgent.desktop.updates;
   const bridge = desktopBridge();
@@ -151,7 +195,33 @@ function UpdateStatus({ state }: { state: DesktopUpdateState }) {
       return <span className="text-caption text-muted-foreground" data-testid="desktop-update-status">{text.downloading(state.percent)}</span>;
     case "failed":
       return <span className="text-caption text-warning" data-testid="desktop-update-status">{state.message}</span>;
+    case "scheduled":
+      return (
+        <span className="flex flex-wrap items-center gap-2 text-caption text-foreground" data-testid="desktop-update-status">
+          {text.scheduled(state.version)}
+          <Button size="sm" variant="primary" onClick={() => void bridge?.installUpdate()}>
+            {text.applyNow}
+          </Button>
+        </span>
+      );
     case "available":
+      if (state.notice) {
+        return (
+          <span className="text-caption text-foreground" data-testid="desktop-update-status">
+            {text.availableNotice(state.version, state.notice)}
+          </span>
+        );
+      }
+      if (state.mode === "hot") {
+        return (
+          <span className="flex flex-wrap items-center gap-2 text-caption text-foreground" data-testid="desktop-update-status">
+            {text.availableHot(state.version, formatUpdateSize(state.sizeBytes))}
+            <Button size="sm" variant="primary" onClick={() => void bridge?.installUpdate()}>
+              {text.install}
+            </Button>
+          </span>
+        );
+      }
       return (
         <span className="flex flex-wrap items-center gap-2 text-caption text-foreground" data-testid="desktop-update-status">
           {text.available(state.version)}

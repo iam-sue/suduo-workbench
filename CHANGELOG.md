@@ -4,8 +4,17 @@
 
 ## Unreleased
 
+### Added
+
+- **Desktop app: hot updates.** Most updates no longer need a new installer. The desktop app is now made of two layers: SuDuo's own code (the local service and the web UI, about 6 MB) and the base (the app shell and the bundled Node and Codex). When only SuDuo's own code changed, click **Update**: SuDuo downloads the new code, verifies it (a signed update manifest plus SHA-256) and restarts the local service for a few seconds. Nothing is reinstalled, and it works on the unsigned macOS trial as well as on Windows. If sessions are in progress it asks first: **Update now**, **Update on next start**, or **Cancel**. Updates that change the base still use the full installer as before.
+  - **If a new version can't start**, SuDuo goes back to the last version that worked, tells you, and stops offering that build. **Use Built-in Version…** (Help menu on macOS, tray menu on Windows, and the startup failure page) returns to the version that came with the installer. The local database can't be downgraded, so if the new version already upgraded it the older one may not start; the failure page then offers **Check for updates** to get the fixed build.
+  - **Update channel** under **Settings → Desktop app**: **Stable** (the default) gets released versions and checks daily; **Preview** gets the latest builds from the main branch and checks hourly. Switching doesn't change your current version or downgrade.
+  - **Check for Updates…** is now also in the Help menu (macOS) and the tray menu, and the version line in Settings shows the build time, plus the installer's version once it differs.
+  - Install this version's full installer once to get hot updates; earlier versions can't hot update. Client only; no database migration.
+
 ### Changed
 
+- **The repository moved to [`wukong988/suduo-workbench`](https://github.com/wukong988/suduo-workbench).** In-app updates, help links, the licence texts and the docs now point there. Desktop app 0.19.0 and earlier look for updates at the old address and won't see new versions: download the next version from the [releases page](https://github.com/wukong988/suduo-workbench/releases/latest) once.
 - **Members panel, phase 2**: delegation and review subsessions now follow the session that started them — when you mark the lead session ended they move to **Ended** with it instead of reappearing one by one in **All**, and archiving the lead archives them too (undo brings them back; subsessions still working are left alone). A subsession shown on its own still says where it came from even if its lead is archived or deleted. **End old sessions** skips sessions with delegations still running or awaiting acceptance. My work, the local sessions list in requirement / Lark row details, and command search (with no keyword) no longer list subsessions separately. If you send messages yourself in a delegated subsession, the result handed back to the lead says so, and that delegation is left out of the worker's profile by default (you can count it back in). Client only; no database migration.
 
 ## 0.19.0 — 2026-12-05

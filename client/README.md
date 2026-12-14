@@ -10,7 +10,7 @@ Your team also needs a SuDuo server; see the [deployment guide](../cloud/DEPLOYM
 
 The desktop app includes everything the client needs, so you don't need Node.js or pnpm (git is only used for checkpoints and branch status). It's a trial: it isn't signed yet.
 
-1. Download the installer for your computer from the [latest release](https://github.com/Im-Sue/suduo-workbench/releases/latest). `SHA256SUMS.txt` in the same release lists the checksums.
+1. Download the installer for your computer from the [latest release](https://github.com/wukong988/suduo-workbench/releases/latest). `SHA256SUMS.txt` in the same release lists the checksums.
 
    | Computer | File |
    |---|---|
@@ -30,7 +30,12 @@ Good to know:
 - **Using SuDuo in a browser**: choose **Open in browser** from the app's menu, which adds a one-time launch link. Typing the address into a browser shows "Open SuDuo from its launcher"; see [Opening SuDuo](#opening-suduo).
 - **Open at login** and the data and log folders are under **Settings → Desktop app**. Open at login is off by default; when it's on, SuDuo starts in the background without a window. On macOS you may also need to allow SuDuo under **System Settings → General → Login Items**.
 - **Your data** is kept in `~/Library/Application Support/SuDuo Desktop` (macOS) or `%LOCALAPPDATA%\SuDuo Desktop` (Windows). It is separate from a source run, and the app listens on port 8790 instead of 8787, so you can use both. Requirements and rooms are on your team's server either way; sessions you had in a source run stay there.
-- **Updating**: SuDuo checks for a new version when it starts and once a day (you can turn this off or check now under **Settings → Desktop app**), and shows a bar at the top of the window. It never updates on its own. On Windows, click **Update**: SuDuo downloads the new version, asks first if sessions are in progress, then quits, installs and reopens. On macOS (the unsigned trial can't replace itself), **Download** opens the release page: quit SuDuo from the menu bar, then replace it in Applications. Your data is kept.
+- **Updating**: SuDuo checks for a new version when it starts and once a day (you can turn this off or check now under **Settings → Desktop app**; **Check for Updates…** is also in the Help menu on macOS and in the tray menu), and shows a bar at the top of the window. It never updates on its own, and your data is kept. There are two kinds of update:
+  - **Most updates only replace SuDuo's own code**, with nothing to reinstall: click **Update**, SuDuo downloads a few MB, verifies them, and restarts the local service for a few seconds. If sessions are in progress it asks first: **Update now** (interrupts them), **Update on next start**, or **Cancel**.
+  - **A few updates need the full installer** (when the app shell or the bundled Node or Codex changes). On Windows, click **Update**: SuDuo downloads the new version, asks first if sessions are in progress, then quits, installs and reopens. On macOS (the unsigned trial can't replace itself), **Download** opens the release page: quit SuDuo from the menu bar, then replace it in Applications.
+  - **Update channel** (Settings → Desktop app): **Stable**, the default, only gets released versions. **Preview** follows the latest builds from the main branch, checks hourly, updates more often and may be unstable; when a preview build needs a new installer, SuDuo tells you to wait, and once that installer is out with a stable release you're offered it as usual. Switching channels doesn't change your current version or downgrade.
+  - **If a new version can't start**, SuDuo goes back to the last version that worked, tells you, and stops offering that build. To go back yourself, use **Use Built-in Version…** (Help menu on macOS, tray menu on Windows, and on the startup failure page). The local database can't be downgraded: if the new version already upgraded it, the older version may not start — click **Check for updates** on the failure page to get the fixed build.
+  - The version line under **Settings → Desktop app** shows the current version and build time; after a hot update it also shows the installer's version.
 - **Uninstalling**: on macOS, quit SuDuo and move it from Applications to the Trash; the data folder above stays until you delete it. On Windows, use **Settings → Apps → SuDuo → Uninstall**; it asks whether to delete your local data too (kept by default).
 - If SuDuo can't start, its window says why and shows where the log is (`logs` in the data folder), with a button to run diagnostics.
 
@@ -46,7 +51,7 @@ Good to know:
 macOS (Terminal) or Windows (PowerShell):
 
 ```bash
-git clone https://github.com/Im-Sue/suduo-workbench.git
+git clone https://github.com/wukong988/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # the latest release
 cd client

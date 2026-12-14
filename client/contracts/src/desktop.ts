@@ -35,8 +35,11 @@ export interface SuDuoDesktopBridge {
   setLocale(locale: "zh-CN" | "en"): void;
   /** 「设置 → 桌面应用」的偏好（D2）。 */
   getPreferences(): Promise<DesktopPreferencesDto>;
-  setPreferences(patch: Partial<Pick<DesktopPreferencesDto, "openAtLogin" | "autoCheckUpdates">>): Promise<DesktopPreferencesDto>;
-  /** 应用内更新（D3）：现在的状态、手动检查、更新（Windows 下载并安装；Mac 未签名时打开下载页）、订阅状态变化。 */
+  setPreferences(patch: Partial<Pick<DesktopPreferencesDto, "openAtLogin" | "autoCheckUpdates" | "updateChannel">>): Promise<DesktopPreferencesDto>;
+  /**
+   * 应用内更新：现在的状态、手动检查、更新、订阅状态变化。「更新」按状态里的 mode 走：热更新下载业务包并重启本机服务；
+   * 完整安装包在 Windows 下载并安装，Mac 未签名时打开下载页。
+   */
   getUpdateState(): Promise<DesktopUpdateState>;
   checkForUpdates(): Promise<DesktopUpdateState>;
   installUpdate(): Promise<void>;
@@ -57,6 +60,20 @@ export interface SuDuoDesktopBridge {
   setBadgeCount?(count: number): void;
 }
 
+/**
+ * 外壳级别（桌面应用热更新，技术设计 §3.3）。热更新只换业务包（本机服务 + 前端），外壳不动，所以新的业务包会跑在旧外壳上。
+ * - DESKTOP_SHELL_LEVEL：这份外壳代码提供的级别。
+ * - PAYLOAD_MIN_SHELL_LEVEL：这份业务代码至少需要的外壳级别，打业务包时写进更新清单；已安装的外壳级别不够时改走完整安装包。
+ * 外壳加了新能力、业务代码没有它也能正常工作（桥上的新方法标成可选、前端先判断有没有）：两个都不用动。
+ * 业务代码必须依赖外壳的新能力：两个一起加一。
+ */
+export const DESKTOP_SHELL_LEVEL = 1;
+export const PAYLOAD_MIN_SHELL_LEVEL = 1;
+
+/** 更新通道：stable 跟版本发布走；preview 是 main 上的最新构建。 */
+export const DESKTOP_UPDATE_CHANNELS = ["stable", "preview"] as const;
+export type DesktopUpdateChannel = (typeof DESKTOP_UPDATE_CHANNELS)[number];
+
 /** 桌面应用的偏好（存在外壳的 desktop.json）。 */
 export interface DesktopPreferencesDto {
   /** 开机自启（默认关；开机时不弹窗口，只出菜单栏 / 通知区域图标）。 */
@@ -66,24 +83,49 @@ export interface DesktopPreferencesDto {
    * unavailable 这个运行方式设不了（开发态不改系统的登录项）；unknown 读不到。
    */
   openAtLoginStatus: "enabled" | "disabled" | "requiresApproval" | "unavailable" | "unknown";
-  /** 自动检查更新（默认开：启动 30 秒后一次，之后每 24 小时一次）。 */
+  /** 自动检查更新（默认开：启动 30 秒后一次，之后正式通道每 24 小时、预览通道每小时一次）。 */
   autoCheckUpdates: boolean;
+  /** 更新通道（默认 stable）。旧版外壳没有。 */
+  updateChannel?: DesktopUpdateChannel;
 }
 
 /**
- * 应用内更新的状态（技术设计 §4.3，需求 R5：只提示、不强制）。
- * - available：有新版本（notesUrl 是这个版本的发布页）；Windows 点「更新」下载并安装，Mac 打开发布页下载；
- * - downloading：Windows 在下载；
+ * 应用内更新的状态（只提示、不强制）。更新分两层（桌面应用热更新 技术设计 §二）：
+ * - available：有新版本（notesUrl 是这个版本的发布页）。
+ *   - mode = "hot"：只换业务包，点「更新」下载（sizeBytes）后重启本机服务，不重装；两个平台都能装。
+ *   - mode = "full"（或没有 mode，旧版外壳）：要完整安装包。Windows 下载并静默安装；Mac 未签名时打开发布页。
+ *     canInstall 为 false 且不是 Mac 打开发布页的情况（预览通道的构建要新的安装包）时，notice 说明原因。
+ * - downloading：在下载（热更新的业务包，或 Windows 的安装包）；
+ * - scheduled：业务包已下好，下次启动时生效（使用者在有进行中的会话时选的）；再点「更新」是现在就换；
  * - failed：手动检查或下载出错（自动检查出错只记日志，不打扰）。
  */
 export type DesktopUpdateState =
   | { kind: "idle" | "checking" | "upToDate" }
-  | { kind: "available"; version: string; notesUrl: string; canInstall: boolean }
+  | {
+      kind: "available";
+      version: string;
+      notesUrl: string;
+      canInstall: boolean;
+      mode?: "hot" | "full";
+      /** 热更新要下载的大小（字节）。 */
+      sizeBytes?: number;
+      /** 构建号（提交时间，UTC，YYYYMMDDHHmmss）；预览通道同一个版本号下靠它区分。 */
+      build?: string;
+      /** 装不了时给使用者看的说明（已按外壳语言写好）。 */
+      notice?: string;
+    }
   | { kind: "downloading"; version: string; percent: number }
+  | { kind: "scheduled"; version: string; build?: string }
   | { kind: "failed"; message: string };
 
 export interface SuDuoDesktopInfo {
+  /** 正在用的业务版本（本机服务 + 前端）；没有热更新过时与安装包版本相同。 */
   version: string;
+  /** 安装包（外壳）的版本。旧版外壳没有。 */
+  shellVersion?: string;
+  /** 正在用的业务包的构建号与提交。旧版外壳没有；开发态没有。 */
+  build?: string;
+  commit?: string;
   platform: "darwin" | "win32" | "linux";
   arch: string;
   /** 本机服务地址，例如 http://127.0.0.1:8790/，在浏览器里打开也能用。 */

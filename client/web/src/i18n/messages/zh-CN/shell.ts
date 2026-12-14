@@ -153,6 +153,13 @@ export const shell = {
   /** 桌面应用有新版本（D3）：只提示，不强制。 */
   update: {
     available: (version: string) => `SuDuo ${version} 可用`,
+    availableHot: (version: string, size: string | null) =>
+      size === null
+        ? `SuDuo ${version} 可用 · 更新时本机服务会重启几秒`
+        : `SuDuo ${version} 可用 · 约 ${size}，更新时本机服务会重启几秒`,
+    availableNotice: (version: string, notice: string) => `SuDuo ${version} 可用 · ${notice}`,
+    scheduled: (version: string) => `SuDuo ${version} 已下载，下次启动时生效`,
+    applyNow: "现在更新",
     notes: "更新说明",
     later: "稍后",
     install: "更新",

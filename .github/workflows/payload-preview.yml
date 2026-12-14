@@ -1,0 +1,177 @@
+name: Desktop preview payload
+
+# Publishes the hot-update business payload for the preview channel on every main push touching client/
+# (docs/03_开发计划/桌面应用热更新-技术设计.md §4.2, §7.2).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "client/**"
+      - ".github/workflows/payload-preview.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: payload-preview
+  cancel-in-progress: false
+
+env:
+  # The build number must be the commit time (see desktop.yml); packing fails on a dirty tree instead of using the clock.
+  SUDUO_PAYLOAD_REQUIRE_CLEAN: "1"
+
+jobs:
+  publish:
+    name: publish preview payload
+    # Only main feeds the preview channel: a manual run from another branch would ship that branch to every preview user.
+    if: github.repository == 'wukong988/suduo-workbench' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.10.0
+      - name: Enable pnpm
+        run: |
+          set -euo pipefail
+          corepack enable pnpm
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+      - name: Build client
+        run: |
+          set -euo pipefail
+          pnpm build
+      - name: Package and sign payload
+        env:
+          SUDUO_UPDATE_SIGNING_KEY: ${{ secrets.SUDUO_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/payload.mjs \
+            --skip-build \
+            --channel preview \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/preview" \
+            --notes-url "https://github.com/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}"
+      - name: Publish preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: client/dist-payload
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          payload_zips=(suduo-payload-*.zip)
+          if [ "${#payload_zips[@]}" -ne 1 ]; then
+            echo "Expected exactly one suduo-payload-*.zip, found ${#payload_zips[@]}" >&2
+            exit 1
+          fi
+          if [ ! -f suduo-update.json ]; then
+            echo "Missing suduo-update.json" >&2
+            exit 1
+          fi
+          payload_zip="${payload_zips[0]}"
+          shopt -u nullglob
+          # Same content checks as the tagged build (desktop.yml "Verify payload contents"): the payload carries the
+          # service and the pages, never node_modules (those belong to the installer), and comes from a clean commit.
+          entries="$(unzip -Z1 "$payload_zip")"
+          for required in payload.json server/dist/main.mjs web/dist/index.html; do
+            if ! grep -Fxq "$required" <<< "$entries"; then
+              echo "Missing ${required} in ${payload_zip}" >&2
+              exit 1
+            fi
+          done
+          if grep -Eq '(^|/)node_modules/' <<< "$entries"; then
+            echo "Unexpected node_modules/ entry in ${payload_zip}" >&2
+            exit 1
+          fi
+          if unzip -p "$payload_zip" payload.json | grep -q -- '-dirty"'; then
+            echo "payload.json was built from a dirty tree; refusing to publish it" >&2
+            exit 1
+          fi
+
+          local_build="$(MANIFEST_PATH="suduo-update.json" node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const manifest = JSON.parse(JSON.parse(readFileSync(process.env.MANIFEST_PATH, "utf8")).signed);
+            if (typeof manifest.build !== "string" || !/^\d{14}$/.test(manifest.build)) {
+              throw new Error(`Invalid local build: ${String(manifest.build)}`);
+            }
+            process.stdout.write(manifest.build);
+          ')"
+
+          release_notes_intro="Latest hot-update business payload built from \`main\` for the SuDuo desktop app preview channel. This is not an installer; do not modify its assets manually."
+
+          # Create the fixed preview prerelease if it does not exist yet (never move the preview tag afterwards).
+          created=false
+          if ! gh release view preview --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create preview \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "SuDuo preview" \
+              --notes "$release_notes_intro"
+            created=true
+          fi
+
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+
+          # Skip uploading if the online preview build is already at least as new as this build.
+          if [ "$created" = false ]; then
+            assets_list="$(gh release view preview --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            if grep -Fxq "suduo-update.json" <<< "$assets_list"; then
+              gh release download preview --repo "$GITHUB_REPOSITORY" --pattern "suduo-update.json" --dir "$tmp_dir"
+              remote_build="$(MANIFEST_PATH="$tmp_dir/suduo-update.json" node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                const manifest = JSON.parse(JSON.parse(readFileSync(process.env.MANIFEST_PATH, "utf8")).signed);
+                if (typeof manifest.build !== "string" || !/^\d{14}$/.test(manifest.build)) {
+                  throw new Error(`Invalid remote build: ${String(manifest.build)}`);
+                }
+                process.stdout.write(manifest.build);
+              ')"
+              if (( 10#$remote_build >= 10#$local_build )); then
+                echo "Skipping preview upload: online build ${remote_build} >= current build ${local_build}."
+                exit 0
+              fi
+            fi
+          fi
+
+          # Upload the payload archive before the manifest so the manifest never points to a missing file.
+          gh release upload preview "$payload_zip" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload preview suduo-update.json --repo "$GITHUB_REPOSITORY" --clobber
+
+          release_notes=$(printf '%s\n\n- Build: `%s`\n- Commit: %s\n' \
+            "$release_notes_intro" \
+            "$local_build" \
+            "$GITHUB_SHA")
+          gh release edit preview --repo "$GITHUB_REPOSITORY" --prerelease --notes "$release_notes"
+
+          # Keep only the 5 newest suduo-payload-*.zip archives by build number (never the one just published: the
+          # manifest points at it).
+          stale_assets="$(gh release view preview --repo "$GITHUB_REPOSITORY" --json assets | CURRENT_ZIP="$payload_zip" node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const data = JSON.parse(readFileSync(0, "utf8"));
+            const payloads = (data.assets ?? [])
+              .map((asset) => asset.name)
+              .map((name) => {
+                const match = /^suduo-payload-(\d+)\.zip$/.exec(name);
+                return match ? { name, build: BigInt(match[1]) } : null;
+              })
+              .filter(Boolean)
+              .sort((a, b) => (a.build > b.build ? -1 : a.build < b.build ? 1 : 0));
+            for (const item of payloads.slice(5)) {
+              if (item.name !== process.env.CURRENT_ZIP) process.stdout.write(`${item.name}\n`);
+            }
+          ')"
+          while IFS= read -r asset; do
+            [ -n "$asset" ] || continue
+            gh release delete-asset preview "$asset" --repo "$GITHUB_REPOSITORY" -y
+          done <<< "$stale_assets"

@@ -68,6 +68,6 @@ describe("帮助链接", () => {
     expect(helpUrl("website", "en")).toBe("https://suduo.dev/");
     expect(helpUrl("guide", "zh-CN")).toMatch(/client\/README\.zh-CN\.md$/u);
     expect(helpUrl("guide", "en")).toMatch(/client\/README\.md$/u);
-    expect(helpUrl("issues", "en")).toBe("https://github.com/Im-Sue/suduo-workbench/issues");
+    expect(helpUrl("issues", "en")).toBe("https://github.com/wukong988/suduo-workbench/issues");
   });
 });

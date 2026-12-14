@@ -4,9 +4,9 @@
 >
 > 原文：<https://polyformproject.org/licenses/noncommercial/1.0.0>
 >
-> 著作权声明（Required Notice）：Copyright 2026 sue（https://github.com/Im-Sue/suduo-workbench）
+> 著作权声明（Required Notice）：Copyright 2026 sue（https://github.com/wukong988/suduo-workbench）
 >
-> 声明（Required Notice）：对本软件的商业使用，须在首次使用后 30 天内向许可人登记。见 https://github.com/Im-Sue/suduo-workbench/blob/main/COMMERCIAL.md（中文版：[`COMMERCIAL.zh-CN.md`](COMMERCIAL.zh-CN.md)）。
+> 声明（Required Notice）：对本软件的商业使用，须在首次使用后 30 天内向许可人登记。见 https://github.com/wukong988/suduo-workbench/blob/main/COMMERCIAL.md（中文版：[`COMMERCIAL.zh-CN.md`](COMMERCIAL.zh-CN.md)）。
 
 ## 接受
 

@@ -3,13 +3,13 @@
 //   node desktop/scripts/dist.mjs [--target darwin-arm64|darwin-x64|win32-x64] [--skip-build] [--offline]
 // From client/: `pnpm dist:desktop`. The first trial releases are unsigned: macOS packages are ad-hoc signed
 // (Apple silicon refuses to run unsigned code), Windows installers are not signed.
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientRoot } from "./fetch-assets.mjs";
+import { runPnpm } from "./run-pnpm.mjs";
 import { stage } from "./stage.mjs";
 
 const desktopRoot = join(clientRoot, "desktop");
@@ -95,7 +95,7 @@ export function builderConfig({ arch, appDir, resources }) {
     },
     // 应用内更新读 GitHub Release 上的 latest.yml / latest-mac.yml（打进安装包的 app-update.yml 指明仓库）。
     // 这里只生成这些文件，不上传：上传由 desktop.yml 在三台构建机都做完后统一做（两台 Mac 的 latest-mac.yml 要合并）。
-    publish: { provider: "github", owner: "Im-Sue", repo: "suduo-workbench", releaseType: "release" },
+    publish: { provider: "github", owner: "wukong988", repo: "suduo-workbench", releaseType: "release" },
   };
 }
 
@@ -126,15 +126,6 @@ async function sha256(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
-}
-
-function runPnpm(args) {
-  const execPath = process.env["npm_execpath"];
-  const result =
-    execPath && /pnpm/i.test(execPath) && /\.(c|m)?js$/i.test(execPath)
-      ? spawnSync(process.execPath, [execPath, ...args], { cwd: clientRoot, stdio: "inherit" })
-      : spawnSync(process.platform === "win32" ? "pnpm.cmd" : "pnpm", args, { cwd: clientRoot, stdio: "inherit", shell: process.platform === "win32" });
-  if (result.status !== 0) throw new Error(`pnpm ${args.join(" ")} failed`);
 }
 
 function option(name) {

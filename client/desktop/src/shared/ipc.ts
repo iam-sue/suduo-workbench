@@ -21,7 +21,7 @@ export const IPC = {
 } as const;
 
 /** 启动页上的按钮。 */
-export const STARTUP_ACTIONS = ["retry", "openLogs", "runDoctor", "stopOrphan", "waitOrphan"] as const;
+export const STARTUP_ACTIONS = ["retry", "openLogs", "runDoctor", "checkUpdate", "useBuiltIn", "stopOrphan", "waitOrphan"] as const;
 export type StartupActionId = (typeof STARTUP_ACTIONS)[number];
 
 /** 启动页显示什么：文字都由主进程按当前语言填好，页面只负责画。 */

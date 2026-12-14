@@ -31,7 +31,7 @@ sudo apt install -y docker.io docker-compose-v2 docker-buildx git
 ## 2. 获取代码
 
 ```bash
-git clone https://github.com/Im-Sue/suduo-workbench.git
+git clone https://github.com/wukong988/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # 最新的发布标签
 cd cloud

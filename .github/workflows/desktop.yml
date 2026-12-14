@@ -20,6 +20,11 @@ concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The payload build number is the commit time, and the installers (three machines) and the hot-update payload (a
+  # fourth) must agree on it. Staging and packing fail instead of falling back to the clock when the tree is dirty.
+  SUDUO_PAYLOAD_REQUIRE_CLEAN: "1"
+
 jobs:
   build:
     name: build (${{ matrix.target }})
@@ -58,6 +63,9 @@ jobs:
       - name: Smoke test the app (macOS)
         if: runner.os == 'macOS'
         run: node desktop/scripts/smoke.mjs
+      - name: Verify hot update (macOS)
+        if: runner.os == 'macOS'
+        run: node desktop/scripts/verify-hot-update.mjs
       - name: Smoke test the disk image (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -76,6 +84,9 @@ jobs:
       - name: Smoke test the app (Windows)
         if: runner.os == 'Windows'
         run: node desktop/scripts/smoke.mjs
+      - name: Verify hot update (Windows)
+        if: runner.os == 'Windows'
+        run: node desktop/scripts/verify-hot-update.mjs
       - name: Install, smoke test and uninstall (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -108,10 +119,105 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # Platform-independent hot-update payload (docs/03_开发计划/桌面应用热更新-技术设计.md §7.2).
+  payload:
+    name: payload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.10.0
+      - name: Enable pnpm
+        run: |
+          set -euo pipefail
+          corepack enable pnpm
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+      - name: Build client
+        run: |
+          set -euo pipefail
+          pnpm build
+      - name: Package and sign payload
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SUDUO_UPDATE_SIGNING_KEY: ${{ secrets.SUDUO_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/payload.mjs \
+            --skip-build \
+            --channel stable \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" \
+            --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+      - name: Package payload (unsigned)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/payload.mjs --skip-build
+      - name: Verify payload contents
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(dist-payload/suduo-payload-*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "Expected exactly one payload zip, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          zip="${zips[0]}"
+          entries="$(unzip -Z1 "$zip")"
+          for required in payload.json server/dist/main.mjs web/dist/index.html; do
+            if ! grep -Fxq "$required" <<< "$entries"; then
+              echo "Missing ${required} in ${zip}" >&2
+              exit 1
+            fi
+          done
+          if grep -Eq '(^|/)node_modules/' <<< "$entries"; then
+            echo "Unexpected node_modules/ entry in ${zip}" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ ! -f dist-payload/suduo-update.json ]; then
+            echo "Missing dist-payload/suduo-update.json for tag build" >&2
+            exit 1
+          fi
+          # The build number is the commit time only when the checkout is clean; a dirty tree would get the current
+          # time instead and no longer match the payload built into the installers on the other machines.
+          if unzip -p "$zip" payload.json | grep -q -- '-dirty"'; then
+            echo "payload.json was built from a dirty tree; its build number would not match the installers" >&2
+            exit 1
+          fi
+      - name: Upload payload artifact (tagged)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-payload
+          path: |
+            client/dist-payload/suduo-payload-*.zip
+            client/dist-payload/suduo-update.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload payload artifact (unsigned)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-payload
+          path: client/dist-payload/suduo-payload-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   release:
     name: attach to release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, payload]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -133,7 +239,20 @@ jobs:
         working-directory: artifacts
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          payload_zips=(suduo-payload-*.zip)
+          if [ "${#payload_zips[@]}" -ne 1 ]; then
+            echo "Expected exactly one suduo-payload-*.zip, found ${#payload_zips[@]}" >&2
+            exit 1
+          fi
+          if [ ! -f suduo-update.json ]; then
+            echo "Missing suduo-update.json" >&2
+            exit 1
+          fi
+          payload_zip="${payload_zips[0]}"
+          shopt -u nullglob
           cat SHA256SUMS-*.txt > SHA256SUMS.txt
+          sha256sum "$payload_zip" >> SHA256SUMS.txt
           rm SHA256SUMS-*.txt
           cat SHA256SUMS.txt
           # In-app updates (D3): each Mac build wrote latest-mac-<arch>.yml; electron-updater reads one latest-mac.yml
@@ -145,4 +264,7 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "SuDuo ${TAG#v}" \
                  --notes "Desktop installers attached by the Desktop workflow; release notes to follow."
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber SuDuo-*.dmg SuDuo-Setup-*.exe SHA256SUMS.txt latest.yml latest-mac.yml *.blockmap
+          # Files first, the three update pointers last: installed apps read latest.yml / latest-mac.yml /
+          # suduo-update.json and then fetch what they name, so a pointer must never be online before its file.
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber SuDuo-*.dmg SuDuo-Setup-*.exe SHA256SUMS.txt *.blockmap "$payload_zip"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber latest.yml latest-mac.yml suduo-update.json

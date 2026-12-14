@@ -7,7 +7,7 @@ import { en } from "../src/i18n/en.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { buildServerEnvironment } from "../src/main/environment.js";
 import { isAllowedPermission, isAppPageUrl, isAppUrl, isExternalOpenable, isStartupUrl } from "../src/main/navigation.js";
-import { codexTargetTriple, resolveDesktopPaths, type DesktopPathsInput } from "../src/main/paths.js";
+import { codexTargetTriple, payloadEntry, resolveDesktopPaths, type DesktopPathsInput } from "../src/main/paths.js";
 import { PREFERRED_PORT, candidatePorts, choosePort, isOwnServer, type PortState } from "../src/main/ports.js";
 import { defaultPreferences, loadPreferences, savePreferences } from "../src/main/preferences.js";
 import { nextRestartDelay } from "../src/main/server-process.js";
@@ -92,6 +92,9 @@ describe("路径", () => {
     expect(paths.codexBin).toBe("/Applications/SuDuo.app/Contents/Resources/codex/aarch64-apple-darwin/bin/codex");
     expect(paths.serverCwd).toBe(paths.dataDir);
     expect(paths.clientRoot).toBeNull();
+    expect(paths.builtInPayloadDir).toBe("/Applications/SuDuo.app/Contents/Resources/suduo");
+    expect(paths.payloadsDir).toBe("/Users/u/Library/Application Support/SuDuo Desktop/payloads");
+    expect(paths.baseModulesDir).toBe("/Applications/SuDuo.app/Contents/Resources/suduo/node_modules");
   });
 
   it("Windows 安装版：数据放 LOCALAPPDATA（不是漫游目录），程序带 .exe", () => {
@@ -107,6 +110,9 @@ describe("路径", () => {
     expect(paths.shellDataDir).toBe("C:\\Users\\u\\AppData\\Local\\SuDuo Desktop");
     expect(paths.nodeBinary).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\SuDuo\\resources\\node\\node.exe");
     expect(paths.codexBin).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\SuDuo\\resources\\codex\\x86_64-pc-windows-msvc\\bin\\codex.exe");
+    expect(paths.builtInPayloadDir).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\SuDuo\\resources\\suduo");
+    expect(paths.payloadsDir).toBe("C:\\Users\\u\\AppData\\Local\\SuDuo Desktop\\payloads");
+    expect(paths.baseModulesDir).toBe("C:\\Users\\u\\AppData\\Local\\Programs\\SuDuo\\resources\\suduo\\node_modules");
   });
 
   it("开发态：数据默认放 SuDuo Desktop Dev，可用 SUDUO_DESKTOP_HOME 覆盖；Node 用启动脚本那个", () => {
@@ -117,7 +123,85 @@ describe("路径", () => {
     expect(paths.serverMain).toBe("/repo/client/server/dist/main.js");
     expect(paths.nodeBinary).toBe("/opt/node/bin/node");
     expect(paths.startupPage).toBe("/repo/client/desktop/dist/startup/startup.html");
+    expect(paths.builtInPayloadDir).toBeNull();
+    expect(paths.baseModulesDir).toBeNull();
+    expect(paths.payloadsDir).toBe("/Users/u/Library/Application Support/SuDuo Desktop Dev/payloads");
     expect(resolveDesktopPaths({ ...dev, env: { SUDUO_DESKTOP_HOME: "/tmp/d" } }).dataDir).toBe("/tmp/d/data");
+  });
+
+  it("未打包 + SUDUO_DESKTOP_RESOURCES：按安装包布局算资源路径，数据目录仍遵循未打包规则", () => {
+    const mac = resolveDesktopPaths({
+      ...base,
+      isPackaged: false,
+      appPath: "/repo/client/desktop",
+      env: { SUDUO_DESKTOP_RESOURCES: "/staged/resources" },
+    });
+    expect(mac.shellDataDir).toBe("/Users/u/Library/Application Support/SuDuo Desktop Dev");
+    expect(mac.builtInPayloadDir).toBe("/staged/resources/suduo");
+    expect(mac.baseModulesDir).toBe("/staged/resources/suduo/node_modules");
+    expect(mac.nodeBinary).toBe("/staged/resources/node/node");
+    expect(mac.serverMain).toBe("/staged/resources/suduo/server/dist/main.mjs");
+    expect(mac.doctor).toEqual({
+      command: "/staged/resources/node/node",
+      args: ["/staged/resources/suduo/server/dist/doctor.mjs", "--installed", "--allow-port-in-use"],
+    });
+    expect(mac.codexBin).toBe("/staged/resources/codex/aarch64-apple-darwin/bin/codex");
+    expect(mac.clientRoot).toBeNull();
+
+    const win = resolveDesktopPaths({
+      ...base,
+      isPackaged: false,
+      platform: "win32",
+      arch: "x64",
+      homeDir: "C:\\Users\\u",
+      appPath: "C:\\repo\\client\\desktop",
+      env: {
+        LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local",
+        SUDUO_DESKTOP_RESOURCES: "C:\\staged\\resources",
+        SUDUO_DESKTOP_HOME: "C:\\tmp\\home",
+      },
+    });
+    expect(win.shellDataDir).toBe("C:\\tmp\\home");
+    expect(win.builtInPayloadDir).toBe("C:\\staged\\resources\\suduo");
+    expect(win.baseModulesDir).toBe("C:\\staged\\resources\\suduo\\node_modules");
+    expect(win.nodeBinary).toBe("C:\\staged\\resources\\node\\node.exe");
+    expect(win.serverMain).toBe("C:\\staged\\resources\\suduo\\server\\dist\\main.mjs");
+    expect(win.doctor).toEqual({
+      command: "C:\\staged\\resources\\node\\node.exe",
+      args: ["C:\\staged\\resources\\suduo\\server\\dist\\doctor.mjs", "--installed", "--allow-port-in-use"],
+    });
+    expect(win.codexBin).toBe("C:\\staged\\resources\\codex\\x86_64-pc-windows-msvc\\bin\\codex.exe");
+    expect(win.clientRoot).toBeNull();
+  });
+
+  it("已打包 + SUDUO_DESKTOP_RESOURCES：忽略该变量，照旧用 resourcesPath", () => {
+    const paths = resolveDesktopPaths({
+      ...base,
+      isPackaged: true,
+      env: { SUDUO_DESKTOP_RESOURCES: "/evil/resources" },
+    });
+    expect(paths.builtInPayloadDir).toBe("/Applications/SuDuo.app/Contents/Resources/suduo");
+    expect(paths.baseModulesDir).toBe("/Applications/SuDuo.app/Contents/Resources/suduo/node_modules");
+    expect(paths.nodeBinary).toBe("/Applications/SuDuo.app/Contents/Resources/node/node");
+    expect(paths.serverMain).toBe("/Applications/SuDuo.app/Contents/Resources/suduo/server/dist/main.mjs");
+    expect(paths.codexBin).toBe("/Applications/SuDuo.app/Contents/Resources/codex/aarch64-apple-darwin/bin/codex");
+    expect(paths.clientRoot).toBeNull();
+  });
+
+  it("payloadEntry 按平台算出业务包的 serverMain 与 doctor 命令", () => {
+    const mac = payloadEntry("/data/payloads/20261220093012", "/app/node/node", "darwin");
+    expect(mac.serverMain).toBe("/data/payloads/20261220093012/server/dist/main.mjs");
+    expect(mac.doctor).toEqual({
+      command: "/app/node/node",
+      args: ["/data/payloads/20261220093012/server/dist/doctor.mjs", "--installed", "--allow-port-in-use"],
+    });
+
+    const win = payloadEntry("C:\\data\\payloads\\20261220093012", "C:\\app\\node\\node.exe", "win32");
+    expect(win.serverMain).toBe("C:\\data\\payloads\\20261220093012\\server\\dist\\main.mjs");
+    expect(win.doctor).toEqual({
+      command: "C:\\app\\node\\node.exe",
+      args: ["C:\\data\\payloads\\20261220093012\\server\\dist\\doctor.mjs", "--installed", "--allow-port-in-use"],
+    });
   });
 
   it("开发态在 client/node_modules 里找锁定版本的 Codex 二进制", () => {
@@ -143,13 +227,13 @@ describe("偏好 desktop.json", () => {
   it("没有文件按默认，实例标识每次生成都不同", () => {
     const dir = tempDir();
     const loaded = loadPreferences(join(dir, "desktop.json"));
-    expect(loaded).toMatchObject({ schemaVersion: 1, port: null, serverPid: null, openAtLogin: false, autoCheckUpdates: true, closeHintShown: false, window: null });
+    expect(loaded).toMatchObject({ schemaVersion: 1, port: null, serverPid: null, openAtLogin: false, autoCheckUpdates: true, updateChannel: "stable", closeHintShown: false, window: null });
     expect(loaded.instanceId).not.toBe(defaultPreferences().instanceId);
   });
 
   it("保存再读回来一致", () => {
     const file = join(tempDir(), "nested", "desktop.json");
-    const preferences = { ...defaultPreferences(), port: 8791, serverPid: 4242, closeHintShown: true, window: { x: 10, y: 20, width: 1200, height: 800, maximized: true } };
+    const preferences = { ...defaultPreferences(), port: 8791, serverPid: 4242, updateChannel: "preview" as const, closeHintShown: true, window: { x: 10, y: 20, width: 1200, height: 800, maximized: true } };
     savePreferences(file, preferences);
     expect(loadPreferences(file)).toEqual(preferences);
   });
@@ -160,14 +244,15 @@ describe("偏好 desktop.json", () => {
     writeFileSync(file, "{not json");
     const loaded = loadPreferences(file, 1234);
     expect(loaded.port).toBeNull();
+    expect(loaded.updateChannel).toBe("stable");
     expect(readdirSync(dir)).toContain("desktop.json.broken-1234");
   });
 
   it("逐项校验：认不出的项用默认，其余保留", () => {
     const file = join(tempDir(), "desktop.json");
-    writeFileSync(file, JSON.stringify({ instanceId: "keep-me", port: 70000, serverPid: -1, openAtLogin: "yes", closeHintShown: true, window: { x: 1, y: 2, width: 50, height: 50 } }));
+    writeFileSync(file, JSON.stringify({ instanceId: "keep-me", port: 70000, serverPid: -1, openAtLogin: "yes", updateChannel: "canary", closeHintShown: true, window: { x: 1, y: 2, width: 50, height: 50 } }));
     const loaded = loadPreferences(file);
-    expect(loaded).toMatchObject({ instanceId: "keep-me", port: null, serverPid: null, openAtLogin: false, closeHintShown: true, window: null });
+    expect(loaded).toMatchObject({ instanceId: "keep-me", port: null, serverPid: null, openAtLogin: false, updateChannel: "stable", closeHintShown: true, window: null });
   });
 });
 

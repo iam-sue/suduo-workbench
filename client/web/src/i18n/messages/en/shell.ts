@@ -150,6 +150,13 @@ export const shell = {
   },
   update: {
     available: (version: string) => `SuDuo ${version} is available`,
+    availableHot: (version: string, size: string | null) =>
+      size === null
+        ? `SuDuo ${version} is available · local service restarts for a few seconds`
+        : `SuDuo ${version} is available · about ${size}, local service restarts for a few seconds`,
+    availableNotice: (version: string, notice: string) => `SuDuo ${version} is available · ${notice}`,
+    scheduled: (version: string) => `SuDuo ${version} is downloaded and will apply on next launch`,
+    applyNow: "Update now",
     notes: "Release notes",
     later: "Later",
     install: "Update",

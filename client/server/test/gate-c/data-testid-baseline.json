@@ -1,7 +1,7 @@
 {
   "scope": "web/src/**/*.tsx",
   "attribute": "data-testid",
-  "total": 1757,
+  "total": 1760,
   "files": {
     "web/src/app/LocalAuthRequiredPage.tsx": [
       "local-auth-required"
@@ -114,6 +114,7 @@
       "settings-lark-alert"
     ],
     "web/src/app/shell/UpdateBanner.tsx": [
+      "update-apply-now",
       "update-banner",
       "update-install",
       "update-later"
@@ -1900,11 +1901,13 @@
     "web/src/features/settings/sections/DesktopSection.tsx": [
       "desktop-address",
       "desktop-auto-update",
+      "desktop-build",
       "desktop-check-update",
       "desktop-open-at-login",
       "desktop-open-at-login-note",
       "desktop-open-data",
       "desktop-open-logs",
+      "desktop-update-channel",
       "desktop-update-status",
       "desktop-version"
     ],

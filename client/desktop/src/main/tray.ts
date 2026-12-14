@@ -32,8 +32,13 @@ export class SuDuoTray {
         { label: t.tray.openInBrowser, enabled: this.actions.ready(), click: () => this.actions.openInBrowser() },
         // Windows 没有菜单栏：日志目录放在这里（Mac 的在「帮助」菜单）。
         ...(process.platform === "darwin" ? [] : [{ label: t.tray.openLogs, click: () => this.actions.openLogs() }]),
-        // 有新版本时（D3）。
+        // 更新入口（D3 / 热更新）：有新版本时显示安装项，两个平台都可以主动检查更新；Windows 没有菜单栏，改用自带版本也放这里。
+        { type: "separator" },
         ...updateItem(this.actions),
+        { label: t.tray.checkForUpdates, click: () => this.actions.checkForUpdates() },
+        ...(process.platform !== "darwin" && this.actions.useBuiltIn.available()
+          ? [{ label: t.tray.useBuiltIn, click: () => this.actions.useBuiltIn.run() }]
+          : []),
         { type: "separator" },
         { label: t.tray.quit, click: () => this.actions.quit() },
       ]),
@@ -47,5 +52,5 @@ export class SuDuoTray {
 
 function updateItem(actions: MenuActions): Electron.MenuItemConstructorOptions[] {
   const label = actions.updateLabel();
-  return label === null ? [] : [{ type: "separator" }, { label, click: () => actions.installUpdate() }];
+  return label === null ? [] : [{ label, click: () => actions.installUpdate() }];
 }

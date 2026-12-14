@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -273,10 +274,18 @@ function cliText(): ServerMessages["cli"] {
 }
 
 function isMainModule(): boolean {
-  return (
-    process.argv[1] !== undefined &&
-    resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-  );
+  if (process.argv[1] === undefined) return false;
+  const entry = resolve(process.argv[1]);
+  const self = fileURLToPath(import.meta.url);
+  if (entry === self) return true;
+  // Node 把入口文件的 import.meta.url 解析成真实路径，argv[1] 却保留启动时写的路径：所在目录是符号链接
+  // （Windows 上是目录联接）时两者字面不同，不比真实路径的话服务会什么都不做、以退出码 0 结束。
+  // 桌面应用热更新后本机服务在使用者的数据目录下，那里被链接到别的盘并不少见。
+  try {
+    return realpathSync(entry) === realpathSync(self);
+  } catch {
+    return false;
+  }
 }
 
 function definedEnvironment(): Record<string, string> {

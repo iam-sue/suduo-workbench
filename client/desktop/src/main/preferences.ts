@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { DESKTOP_UPDATE_CHANNELS, type DesktopUpdateChannel } from "@suduo/client-contracts";
 
 /** 外壳偏好 desktop.json（技术设计 §六）。 */
 export interface DesktopPreferences {
@@ -16,6 +17,7 @@ export interface DesktopPreferences {
   serverPid: number | null;
   openAtLogin: boolean;
   autoCheckUpdates: boolean;
+  updateChannel: DesktopUpdateChannel;
   closeHintShown: boolean;
   window: WindowBounds | null;
 }
@@ -36,6 +38,7 @@ export function defaultPreferences(): DesktopPreferences {
     serverPid: null,
     openAtLogin: false,
     autoCheckUpdates: true,
+    updateChannel: "stable",
     closeHintShown: false,
     window: null,
   };
@@ -75,6 +78,7 @@ export function loadPreferences(file: string, now = Date.now()): DesktopPreferen
     serverPid: typeof value["serverPid"] === "number" && Number.isInteger(value["serverPid"]) && value["serverPid"] > 0 ? value["serverPid"] : null,
     openAtLogin: typeof value["openAtLogin"] === "boolean" ? value["openAtLogin"] : defaults.openAtLogin,
     autoCheckUpdates: typeof value["autoCheckUpdates"] === "boolean" ? value["autoCheckUpdates"] : defaults.autoCheckUpdates,
+    updateChannel: isUpdateChannel(value["updateChannel"]) ? value["updateChannel"] : defaults.updateChannel,
     closeHintShown: typeof value["closeHintShown"] === "boolean" ? value["closeHintShown"] : defaults.closeHintShown,
     window: parseBounds(value["window"]),
   };
@@ -86,6 +90,10 @@ export function savePreferences(file: string, preferences: DesktopPreferences): 
   const temporary = `${file}.${String(process.pid)}.tmp`;
   writeFileSync(temporary, JSON.stringify(preferences, null, 2) + "\n", { mode: 0o600 });
   renameSync(temporary, file);
+}
+
+function isUpdateChannel(value: unknown): value is DesktopUpdateChannel {
+  return typeof value === "string" && (DESKTOP_UPDATE_CHANNELS as readonly string[]).includes(value);
 }
 
 function isPort(value: unknown): value is number {

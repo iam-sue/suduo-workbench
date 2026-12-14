@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DesktopPreferencesDto, DesktopUpdateState, SuDuoDesktopBridge } from "@suduo/client-contracts";
+import type { DesktopPreferencesDto, DesktopUpdateState, SuDuoDesktopBridge, SuDuoDesktopInfo } from "@suduo/client-contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,19 +54,36 @@ async function settle() {
 }
 const q = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
-function installBridge(preferences: Omit<DesktopPreferencesDto, "autoCheckUpdates"> & { autoCheckUpdates?: boolean }, update: DesktopUpdateState = { kind: "idle" }): SuDuoDesktopBridge & { calls: unknown[]; push(state: DesktopUpdateState): void } {
+function installBridge(
+  preferences: Omit<DesktopPreferencesDto, "autoCheckUpdates"> & { autoCheckUpdates?: boolean },
+  update: DesktopUpdateState = { kind: "idle" },
+  infoOverride?: Partial<SuDuoDesktopInfo>,
+): SuDuoDesktopBridge & { calls: unknown[]; push(state: DesktopUpdateState): void } {
   const calls: unknown[] = [];
   let current: DesktopPreferencesDto = { autoCheckUpdates: true, ...preferences };
   const listeners = new Set<(state: DesktopUpdateState) => void>();
   let updateState = update;
+  const info: SuDuoDesktopInfo = {
+    version: "0.11.0",
+    platform: "darwin",
+    arch: "arm64",
+    baseUrl: "http://127.0.0.1:8790/",
+    dataDir: "/d",
+    logDir: "/l",
+    ...infoOverride,
+  };
   const bridge = {
     calls,
-    info: vi.fn(async () => ({ version: "0.11.0", platform: "darwin" as const, arch: "arm64", baseUrl: "http://127.0.0.1:8790/", dataDir: "/d", logDir: "/l" })),
+    info: vi.fn(async () => info),
     setLocale: vi.fn((locale: string) => calls.push(["setLocale", locale])),
     getPreferences: vi.fn(async () => current),
     setPreferences: vi.fn(async (patch: Partial<DesktopPreferencesDto>) => {
       calls.push(["setPreferences", patch]);
-      current = { ...current, ...patch, openAtLoginStatus: patch.openAtLogin === true ? "requiresApproval" : "disabled" };
+      current = {
+        ...current,
+        ...patch,
+        openAtLoginStatus: patch.openAtLogin === undefined ? current.openAtLoginStatus : patch.openAtLogin ? "requiresApproval" : "disabled",
+      };
       return current;
     }),
     openDirectory: vi.fn(async (kind: string) => {
@@ -233,5 +250,201 @@ describe("应用内更新", () => {
     await act(async () => bridge.push({ kind: "upToDate" }));
     expect(bridge.calls).toContainEqual(["checkForUpdates"]);
     expect(q("desktop-update-status")?.textContent).toBe("已是最新版本。");
+  });
+
+  it("横幅热更新（带大小 / 不带大小）、notice（无更新按钮）、scheduled（点「现在更新」）", async () => {
+    window.localStorage.removeItem("suduo.update.dismissed");
+    const bridge = installBridge(
+      { openAtLogin: false, openAtLoginStatus: "disabled" },
+      {
+        kind: "available",
+        version: "0.21.0",
+        notesUrl: "https://x/v0.21.0",
+        canInstall: true,
+        mode: "hot",
+        sizeBytes: Math.round(6.8 * 1024 * 1024),
+      },
+    );
+    await render(<UpdateBanner />);
+    expect(q("update-banner")?.textContent).toContain("SuDuo 0.21.0 可用 · 约 6.8 MB，更新时本机服务会重启几秒");
+    expect(q("update-install")?.textContent).toBe("更新");
+
+    await act(async () =>
+      bridge.push({
+        kind: "available",
+        version: "0.21.0",
+        notesUrl: "https://x/v0.21.0",
+        canInstall: true,
+        mode: "hot",
+      }),
+    );
+    expect(q("update-banner")?.textContent).toContain("SuDuo 0.21.0 可用 · 更新时本机服务会重启几秒");
+    expect(q("update-banner")?.textContent).not.toContain("约 ");
+    expect(q("update-install")?.textContent).toBe("更新");
+
+    await act(async () =>
+      bridge.push({
+        kind: "available",
+        version: "0.22.0",
+        notesUrl: "https://x/preview",
+        canInstall: false,
+        mode: "full",
+        notice: "这个预览版本要等新的安装包",
+      }),
+    );
+    expect(q("update-banner")?.textContent).toContain("SuDuo 0.22.0 可用 · 这个预览版本要等新的安装包");
+    expect(q("update-install")).toBeNull();
+    expect(q("update-later")).not.toBeNull();
+
+    await act(async () => bridge.push({ kind: "scheduled", version: "0.21.0", build: "20261220093012" }));
+    expect(q("update-banner")?.textContent).toContain("SuDuo 0.21.0 已下载，下次启动时生效");
+    expect(q("update-apply-now")?.textContent).toBe("现在更新");
+    await act(async () => q("update-apply-now")?.click());
+    expect(bridge.calls).toContainEqual(["installUpdate"]);
+    window.localStorage.removeItem("suduo.update.dismissed");
+  });
+
+  it("横幅「稍后」按 build 记：同版本号的新构建仍会提示，scheduled 与 available 收起互不影响", async () => {
+    window.localStorage.removeItem("suduo.update.dismissed");
+    const bridge = installBridge(
+      { openAtLogin: false, openAtLoginStatus: "disabled" },
+      {
+        kind: "available",
+        version: "0.21.0",
+        build: "20261220093012",
+        notesUrl: "https://x/preview",
+        canInstall: true,
+        mode: "hot",
+      },
+    );
+    await render(<UpdateBanner />);
+    expect(q("update-banner")).not.toBeNull();
+    await act(async () => q("update-later")?.click());
+    expect(q("update-banner")).toBeNull();
+
+    // 同版本号、新构建：照常提示
+    await act(async () =>
+      bridge.push({
+        kind: "available",
+        version: "0.21.0",
+        build: "20261220103012",
+        notesUrl: "https://x/preview",
+        canInstall: true,
+        mode: "hot",
+      }),
+    );
+    expect(q("update-banner")).not.toBeNull();
+    await act(async () => q("update-later")?.click());
+    expect(q("update-banner")).toBeNull();
+
+    // 收起 available 不影响同一 build 的 scheduled
+    await act(async () => bridge.push({ kind: "scheduled", version: "0.21.0", build: "20261220103012" }));
+    expect(q("update-banner")?.textContent).toContain("下次启动时生效");
+    await act(async () => q("update-later")?.click());
+    expect(q("update-banner")).toBeNull();
+
+    // 收起 scheduled 后，新的 scheduled 构建仍提示
+    await act(async () => bridge.push({ kind: "scheduled", version: "0.21.0", build: "20261220113012" }));
+    expect(q("update-banner")?.textContent).toContain("下次启动时生效");
+    window.localStorage.removeItem("suduo.update.dismissed");
+  });
+
+  it("设置页：旧外壳不显示更新通道；新外壳切到预览保存偏好并触发一次检查", async () => {
+    installBridge({ openAtLogin: false, openAtLoginStatus: "disabled" });
+    await render(<DesktopSection />);
+    expect(q("desktop-update-channel")).toBeNull();
+
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.innerHTML = "";
+
+    const bridge = installBridge({ openAtLogin: false, openAtLoginStatus: "disabled", updateChannel: "stable" });
+    await render(<DesktopSection />);
+    const control = q("desktop-update-channel");
+    expect(control).not.toBeNull();
+    expect(control?.querySelector('[data-state="on"]')?.textContent).toBe("正式");
+    const previewButton = [...(control?.querySelectorAll("button") ?? [])].find((button) => button.textContent === "预览");
+    expect(previewButton).toBeDefined();
+    await act(async () => previewButton?.click());
+    await settle();
+    expect(bridge.calls).toContainEqual(["setPreferences", { updateChannel: "preview" }]);
+    expect(bridge.calls).toContainEqual(["checkForUpdates"]);
+    expect(q("desktop-update-channel")?.querySelector('[data-state="on"]')?.textContent).toBe("预览");
+  });
+
+  it("设置页：UpdateStatus 覆盖 hot / notice / scheduled", async () => {
+    const bridge = installBridge(
+      { openAtLogin: false, openAtLoginStatus: "disabled", updateChannel: "stable" },
+      {
+        kind: "available",
+        version: "0.21.0",
+        notesUrl: "https://x/v0.21.0",
+        canInstall: true,
+        mode: "hot",
+        sizeBytes: Math.round(6.8 * 1024 * 1024),
+      },
+    );
+    await render(<DesktopSection />);
+    expect(q("desktop-update-status")?.textContent).toContain("SuDuo 0.21.0 可用（约 6.8 MB）");
+    const hotButton = q("desktop-update-status")?.querySelector("button");
+    expect(hotButton?.textContent).toBe("更新");
+    await act(async () => hotButton?.click());
+    expect(bridge.calls).toContainEqual(["installUpdate"]);
+
+    await act(async () =>
+      bridge.push({
+        kind: "available",
+        version: "0.22.0",
+        notesUrl: "https://x/preview",
+        canInstall: false,
+        mode: "full",
+        notice: "这个预览版本要等新的安装包",
+      }),
+    );
+    expect(q("desktop-update-status")?.textContent).toBe("SuDuo 0.22.0 可用 · 这个预览版本要等新的安装包");
+    expect(q("desktop-update-status")?.querySelector("button")).toBeNull();
+
+    await act(async () => bridge.push({ kind: "scheduled", version: "0.21.0", build: "20261220093012" }));
+    expect(q("desktop-update-status")?.textContent).toContain("SuDuo 0.21.0 已下载，下次启动时生效");
+    const applyNowButton = q("desktop-update-status")?.querySelector("button");
+    expect(applyNowButton?.textContent).toBe("现在更新");
+    await act(async () => applyNowButton?.click());
+    expect(bridge.calls.filter((entry) => Array.isArray(entry) && entry[0] === "installUpdate")).toHaveLength(2);
+  });
+
+  it("设置页：版本行按 shellVersion、build、commit 的有无三种显示（构建时间按 UTC 原样切开）", async () => {
+    // 1. 旧外壳：无 shellVersion、无 build
+    installBridge({ openAtLogin: false, openAtLoginStatus: "disabled" }, { kind: "idle" }, { version: "0.20.0" });
+    await render(<DesktopSection />);
+    expect(q("desktop-version")?.textContent).toBe("SuDuo 0.20.0（macOS · arm64）");
+    expect(q("desktop-build")).toBeNull();
+
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.innerHTML = "";
+
+    // 2. shellVersion 与 version 相同 + 有 build / commit
+    installBridge(
+      { openAtLogin: false, openAtLoginStatus: "disabled" },
+      { kind: "idle" },
+      { version: "0.20.0", shellVersion: "0.20.0", build: "20261220093012", commit: "160b29f4" },
+    );
+    await render(<DesktopSection />);
+    expect(q("desktop-version")?.textContent).toBe("SuDuo 0.20.0（macOS · arm64）");
+    expect(q("desktop-build")?.textContent).toBe("构建 2026-12-20 09:30（UTC）· 160b29f4");
+
+    await act(async () => root?.unmount());
+    root = null;
+    document.body.innerHTML = "";
+
+    // 3. 热更新后 shellVersion 与 version 不同 + 有 build / commit
+    installBridge(
+      { openAtLogin: false, openAtLoginStatus: "disabled" },
+      { kind: "idle" },
+      { version: "0.21.0", shellVersion: "0.20.0", build: "20261220093012", commit: "160b29f4" },
+    );
+    await render(<DesktopSection />);
+    expect(q("desktop-version")?.textContent).toBe("SuDuo 0.21.0（macOS · arm64），安装包 0.20.0");
+    expect(q("desktop-build")?.textContent).toBe("构建 2026-12-20 09:30（UTC）· 160b29f4");
   });
 });

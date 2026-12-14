@@ -8,6 +8,11 @@ import { canBind, fetchHealth, isOwnServer } from "./ports.js";
 
 /** 本机服务的拉起、就绪等待、停止与意外退出（技术设计 §4.1、§4.2）。 */
 export const READY_TIMEOUT_MS = 60_000;
+/**
+ * 新业务包第一次启动（热更新后）多等一会儿：可能要跑数据库迁移，库大的时候不止一分钟。
+ * 等不到会被当成「起不来」而退回，退回的旧版本又不认迁移过的库；进程自己退出的情况不受这个时限影响，照样马上发现。
+ */
+export const FIRST_START_READY_TIMEOUT_MS = 180_000;
 export const STOP_TIMEOUT_MS = 15_000;
 const LOG_ROTATE_BYTES = 20 * 1024 * 1024;
 const POLL_INTERVAL_MS = 300;

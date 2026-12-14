@@ -300,11 +300,22 @@ export const settingsAgent = {
     },
     updates: {
       title: "Updates",
-      description: "When a new version is out, SuDuo tells you at the top of the window; it never updates on its own. On Windows you can download and install it in the app; the Mac trial opens the download page so you can replace the app.",
-      auto: "Check automatically (at startup and once a day)",
+      description: "When a new version is out, SuDuo tells you at the top of the window; it never updates on its own. Most updates only replace SuDuo's own code: click Update, a few MB download, the local service restarts for a few seconds, and nothing is reinstalled. For versions that need the full installer, Windows can download and install it in the app; the Mac trial opens the download page so you can replace the app.",
+      auto: "Check automatically (at startup, then daily on the stable channel and hourly on preview)",
       check: "Check for updates",
+      channel: {
+        label: "Update channel",
+        stable: "Stable",
+        preview: "Preview",
+        hint: "Preview delivers the latest builds from the main branch. It updates more often and may be unstable. Switching doesn't change your current version or downgrade.",
+      },
       upToDate: "You're up to date.",
       available: (version: string) => `SuDuo ${version} is available.`,
+      availableHot: (version: string, size: string | null) =>
+        size === null ? `SuDuo ${version} is available.` : `SuDuo ${version} is available (about ${size}).`,
+      availableNotice: (version: string, notice: string) => `SuDuo ${version} is available · ${notice}`,
+      scheduled: (version: string) => `SuDuo ${version} is downloaded and will apply on next launch.`,
+      applyNow: "Update now",
       install: "Update",
       download: "Download",
       downloading: (percent: number) => `Downloading… ${String(percent)}%`,
@@ -322,7 +333,9 @@ export const settingsAgent = {
     },
     version: {
       title: "Version",
-      value: (version: string, platform: string, arch: string) => `SuDuo ${version} (${platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform} · ${arch})`,
+      value: (version: string, platform: string, arch: string, shellVersion?: string) =>
+        `SuDuo ${version} (${platform === "darwin" ? "macOS" : platform === "win32" ? "Windows" : platform} · ${arch})${shellVersion !== undefined && shellVersion !== version ? `, installer ${shellVersion}` : ""}`,
+      build: (time: string, commit?: string) => (commit ? `Build ${time} (UTC) · ${commit}` : `Build ${time} (UTC)`),
     },
   },
   notifications: {
