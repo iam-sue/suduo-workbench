@@ -401,7 +401,15 @@ export interface DeskNeedDto {
   sessionId: string;
 }
 
-/** 「进行中」看板的一项：一个看板会话（委派 / 评审子会话收进上级）。分到哪一列由前端按「今天」算。 */
+/** 「进行中」看板卡片的当前状态（进行中看板状态手动管理 §3）：上面四列 + 下方折叠区两项。 */
+export type DeskState = "needs_me" | "running" | "unread" | "active" | "parked" | "done";
+
+/** 可手动设置的状态（「需要我」「在跑」是系统事实，不能手动设）。 */
+export type DeskManualState = SessionMarkValue | "unread";
+
+export const DESK_MANUAL_STATES: readonly DeskManualState[] = ["active", "parked", "done", "unread"];
+
+/** 「进行中」看板的一项：一个看板会话（委派 / 评审子会话收进上级）。 */
 export interface DeskItemDto {
   /** 复用会话列表项（含 runStatus、delegationSummary、readState）。 */
   session: SessionListItemDto;
@@ -413,9 +421,23 @@ export interface DeskItemDto {
   needs: DeskNeedDto[];
   /** 会话列表的标记与备注（只存本机）：备注只给第一行。 */
   mark: { mark: SessionMarkValue | null; noteFirstLine: string | null; noteHasMore: boolean };
+  /** 卡片当前状态（本机服务按规则算好下发，前端只按它分组）。 */
+  state: DeskState;
+  /** 状态来源：manual = 人的手动标记；system = 会话 / 需求 / 时间算出来的（只用于测试和排查）。 */
+  stateSource: "manual" | "system";
 }
 
-/** GET /api/v1/desk：看板候选（在跑、需要我、未读、48 小时内有动静的看板会话）。 */
+/** POST /api/v1/desk/state：批量改看板卡片的状态（不做全成全败，返回实际改了的 id）。 */
+export interface BatchSetDeskStateRequest {
+  sessionIds: string[];
+  state: DeskManualState;
+}
+
+export interface BatchSetDeskStateResponse {
+  sessionIds: string[];
+}
+
+/** GET /api/v1/desk：看板四列（needs_me / running / unread / active）+ 折叠区（parked / done，30 天内最多 100 张）。 */
 export interface ListDeskResponse {
   items: DeskItemDto[];
 }
@@ -482,15 +504,15 @@ export interface ListSessionPinsResponse {
 }
 
 /**
- * 会话列表的标记与备注（会话列表标记与备注卡片，本机迁移 032）：对象同置顶——会话（session，普通会话与需求下的会话都行）、
- * 需求组（requirement = SuDuo 需求，external_item = Lark 行）。标记：blocked 卡住 / parked 搁置 / done 已完成，同时只有一种（R1）。
+ * 会话列表的标记与备注（会话列表标记与备注卡片，本机迁移 032 / 041）：对象同置顶——会话（session，普通会话与需求下的会话都行）、
+ * 需求组（requirement = SuDuo 需求，external_item = Lark 行）。标记：active 推进中 / parked 搁置 / done 已结束，同时只有一种（R1）。
  * 个人的，只存本机；会话删除时本机服务清掉它的，需求的一直留着（R12）。
  */
 export type SessionMarkKind = SessionPinKind;
 
-export type SessionMarkValue = "blocked" | "parked" | "done";
+export type SessionMarkValue = "active" | "parked" | "done";
 
-export const SESSION_MARK_VALUES: readonly SessionMarkValue[] = ["blocked", "parked", "done"];
+export const SESSION_MARK_VALUES: readonly SessionMarkValue[] = ["active", "parked", "done"];
 
 /** 备注最多这么多字（R8，按 UTF-16 码元算，与输入框的 maxLength 一致）。 */
 export const SESSION_NOTE_MAX_LENGTH = 2000;

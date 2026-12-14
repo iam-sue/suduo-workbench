@@ -103,17 +103,41 @@ export class SessionMarkRepository implements SessionMarkActivity {
     })();
   }
 
+  /**
+   * 看板会话有新变动时清掉会话自己的标记（进行中看板状态手动管理 §4 / §10）：
+   * mark、marked_at 置 NULL，备注不动；行里没别的内容时按仓库现有做法删行。
+   */
+  clearSessionMark(sessionId: string, now = Date.now()): void {
+    this.database.transaction(() => {
+      const current = this.get("session", sessionId);
+      if (current === null || current.mark === null) return;
+      if (current.note === null && current.doneClearedAt === null) {
+        this.database
+          .prepare("DELETE FROM session_list_marks WHERE kind = 'session' AND target_id = @sessionId")
+          .run({ sessionId });
+        return;
+      }
+      this.database
+        .prepare(
+          "UPDATE session_list_marks SET mark = NULL, marked_at = NULL, updated_at = @now WHERE kind = 'session' AND target_id = @sessionId",
+        )
+        .run({ sessionId, now });
+    })();
+  }
+
   /** 会话删除后（R12）：它自己的标记与备注一起删。需求组的留着（以后在这条需求下再开会话还看得到）。 */
   removeForSession(sessionId: string): void {
     this.database.prepare("DELETE FROM session_list_marks WHERE kind = 'session' AND target_id = @sessionId").run({ sessionId });
   }
 
+  /** 发消息后：会话自己的任何标记都清掉（不写 done_cleared_at）；所在需求组仍只取消「已结束」并记下时间。 */
   afterUserMessage(sessionId: string): void {
-    this.clearDone(sessionId, true);
+    this.clearSessionMark(sessionId);
+    this.clearDoneForGroups(sessionId);
   }
 
   afterUserStartedSession(sessionId: string): void {
-    this.clearDone(sessionId, false);
+    this.clearDoneForGroups(sessionId);
   }
 
   afterUserStartedIn(kind: "requirement" | "external_item", targetId: string, now = Date.now()): void {
@@ -126,21 +150,20 @@ export class SessionMarkRepository implements SessionMarkActivity {
   }
 
   /**
-   * 自动取消「已完成」（4.7）：这个会话所在的需求组（SuDuo 需求 / Lark 行），以及（发消息时）会话自己。
-   * 「卡住」「搁置」不动（只改 mark = 'done' 的）；记下取消的时间，界面提示一次、可撤销。返回取消了几条。
+   * 自动取消需求组（SuDuo 需求 / Lark 行）的「已结束」（4.7）：推进中 / 搁置不动（只改 mark = 'done' 的）；
+   * 记下取消的时间，界面提示一次、可撤销。返回取消了几条。
    */
-  private clearDone(sessionId: string, includeSession: boolean, now = Date.now()): number {
+  private clearDoneForGroups(sessionId: string, now = Date.now()): number {
     return this.database
       .prepare(
         [
           "UPDATE session_list_marks SET mark = NULL, marked_at = NULL, done_cleared_at = @now, updated_at = @now",
           "WHERE mark = 'done' AND (",
-          "  (@includeSession = 1 AND kind = 'session' AND target_id = @sessionId)",
-          "  OR (kind = 'requirement' AND target_id IN (SELECT remote_requirement_id FROM v2_requirement_session_refs WHERE session_id = @sessionId))",
+          "  (kind = 'requirement' AND target_id IN (SELECT remote_requirement_id FROM v2_requirement_session_refs WHERE session_id = @sessionId))",
           "  OR (kind = 'external_item' AND target_id IN (SELECT external_item_id FROM v2_external_session_refs WHERE session_id = @sessionId)))",
         ].join(" "),
       )
-      .run({ sessionId, includeSession: includeSession ? 1 : 0, now }).changes;
+      .run({ sessionId, now }).changes;
   }
 }
 

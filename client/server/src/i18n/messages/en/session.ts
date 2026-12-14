@@ -96,7 +96,7 @@ export const session = {
   orderItemsInvalid: "items must be an array of unique strings (up to 5000), each up to 300 characters and in the format this container expects",
   markKindInvalid: "The marked item's kind must be session, requirement, or external_item",
   markTargetInvalid: "The marked item's id can't be empty or start or end with spaces",
-  markValueInvalid: "mark must be blocked, parked, done, or null",
+  markValueInvalid: "mark must be active, parked, done, or null",
   noteInvalid: (max: number) => `note must be a string of up to ${String(max)} characters, or null`,
   noteBasisInvalid: "noteBasis must be a millisecond timestamp or null",
 

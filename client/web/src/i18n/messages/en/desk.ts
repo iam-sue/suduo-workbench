@@ -4,7 +4,7 @@ import type { Messages } from "../zh-CN/index.js";
 export const desk = {
   page: {
     title: "In progress",
-    description: "Sessions across all projects: what needs you, what is running, and what finished but you haven't looked at yet.",
+    description: "Sessions across all projects: what needs you, what is running, what's unread, and what's in progress.",
     summary: (running: number, needs: number, unread: number) =>
       `${String(running)} running · ${String(needs)} need you · ${String(unread)} unread`,
     scopeLabel: "Scope",
@@ -23,21 +23,35 @@ export const desk = {
     },
     empty: {
       title: "Nothing in progress",
-      body: "Start a session; it shows up here while it runs, when it finishes, and when it needs your approval.",
+      body: "Start a session; it shows up here while it runs, when it finishes, when it needs you, or while it's in progress.",
       action: "Go to sessions",
     },
   },
   columns: {
-    needs_me: "Needs you",
+    needs_me: "Needs me",
     running: "Running",
-    unread: "Finished, unread",
-    seen_today: "Seen today",
+    unread: "Unread",
+    active: "In progress",
+  },
+  states: {
+    active: "In progress",
+    parked: "Parked",
+    done: "Ended",
+    unread: "Unread",
   },
   column: {
     empty: "None",
-    more: (count: number) => `${String(count)} more`,
-    less: "Show less",
     countLabel: (label: string, count: number) => `${label}, ${String(count)}`,
+  },
+  batch: {
+    toggle: "Select",
+    cancel: "Cancel",
+    selected: (count: number) => `${String(count)} selected`,
+    apply: "Move to…",
+    applyTitle: "Change status",
+    selectCard: (title: string) => `Select ${title}`,
+    done: (count: number, label: string) => `Moved ${String(count)} session${count === 1 ? "" : "s"} to ${label}`,
+    failed: "Couldn't update status",
   },
   card: {
     notePlaceholder: "Add a line: what this session is for / what's next",
@@ -65,10 +79,9 @@ export const desk = {
     open: "Open",
     stop: "Stop",
     stopFailed: "Couldn't stop",
-    markRead: "Mark as read",
-    markUnread: "Mark as unread",
+    stateFailed: "Couldn't change status",
     unreadFailed: "Couldn't change read state",
-    noteAndMark: "Note and mark…",
+    writeNote: "Write note",
   },
   alert: {
     label: {
@@ -95,7 +108,7 @@ export const desk = {
     },
     badge: {
       title: "Number on the app icon",
-      description: "Show \"needs you\" plus \"finished, unread\" on the SuDuo icon in the Dock (taskbar on Windows).",
+      description: "Show \"Needs me\" plus \"Unread\" on the SuDuo icon in the Dock (taskbar on Windows).",
     },
   },
 } satisfies Messages["desk"];

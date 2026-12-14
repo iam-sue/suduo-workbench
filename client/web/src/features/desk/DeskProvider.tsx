@@ -34,7 +34,7 @@ export function useDesk(): { items: DeskItemDto[] | undefined; columns: DeskColu
   const live = useDeskStreamState() === "live";
   const query = useQuery(deskQuery(live));
   const items = query.data?.items;
-  const columns = useMemo(() => (items === undefined ? undefined : groupDesk(items, Date.now())), [items]);
+  const columns = useMemo(() => (items === undefined ? undefined : groupDesk(items)), [items]);
   return { items, columns, live, isError: query.isError && items === undefined, refetch: () => void query.refetch() };
 }
 

@@ -129,7 +129,7 @@ describe("会话页的标记读写", () => {
   });
 
   it("写失败：只撤这一条并提示（标记 / 备注各自的说法），别的不受影响", async () => {
-    const server = fakeServer([mark("session", "a", { note: "原来的" }), mark("requirement", "r1", { mark: "blocked", markedAt: 1 })]);
+    const server = fakeServer([mark("session", "a", { note: "原来的" }), mark("requirement", "r1", { mark: "active", markedAt: 1 })]);
     server.update.mockRejectedValue(new Error("disk full"));
     const { state } = await mount();
     await act(async () => {
@@ -139,12 +139,12 @@ describe("会话页的标记读写", () => {
     expect(state.marks.get("session:a")?.note).toBe("原来的");
     expect(reportFailure).toHaveBeenLastCalledWith(expect.any(Error), { surface: "action", title: "备注没保存上" });
     await act(async () => {
-      await state.update("session", "b", { mark: "blocked" }, "会话 b");
+      await state.update("session", "b", { mark: "active" }, "会话 b");
     });
     await flush();
     expect(state.marks.has("session:b")).toBe(false);
     expect(reportFailure).toHaveBeenLastCalledWith(expect.any(Error), { surface: "action", title: "标记没保存上" });
-    expect(state.marks.get("requirement:r1")?.mark).toBe("blocked");
+    expect(state.marks.get("requirement:r1")?.mark).toBe("active");
     expect(showMessage).not.toHaveBeenCalled();
   });
 
@@ -178,7 +178,7 @@ describe("会话页的标记读写", () => {
   });
 
   it("连着改同一条：只认最后一次的结果；前一次晚回来不盖界面，失败也不回滚（复核 L4）", async () => {
-    const server = fakeServer([mark("session", "a", { mark: "blocked", markedAt: 1 })]);
+    const server = fakeServer([mark("session", "a", { mark: "active", markedAt: 1 })]);
     const releases: Array<() => void> = [];
     let calls = 0;
     server.update.mockImplementation(async (kind, targetId, change) => {
@@ -218,7 +218,7 @@ describe("会话页的标记读写", () => {
   });
 
   it("批量结束：先一起改界面再逐条写；没写上的只撤那几条并告知；撤销把写上了的都去掉标记（会话列表已结束分栏 4.3）", async () => {
-    const server = fakeServer([mark("session", "keep", { mark: "blocked", markedAt: 1 })]);
+    const server = fakeServer([mark("session", "keep", { mark: "active", markedAt: 1 })]);
     const { update } = server;
     const real = update.getMockImplementation();
     update.mockImplementation(async (kind, targetId, change) => {
@@ -240,7 +240,7 @@ describe("会话页的标记读写", () => {
     expect(state.marks.get("session:g1")?.mark).toBe("done");
     expect(state.marks.get("session:g2")?.mark).toBe("done");
     expect(state.marks.has("session:bad")).toBe(false);
-    expect(state.marks.get("session:keep")?.mark).toBe("blocked");
+    expect(state.marks.get("session:keep")?.mark).toBe("active");
     expect(reportFailure).toHaveBeenLastCalledWith(expect.any(Error), { surface: "action", title: "有 1 个会话没标上" });
     expect(showMessage).toHaveBeenCalledWith("已把 2 个会话标为已结束", "success", expect.objectContaining({ action: expect.objectContaining({ label: "撤销" }) }));
     const undo = vi.mocked(showMessage).mock.calls.at(-1)?.[2]?.action?.onClick;

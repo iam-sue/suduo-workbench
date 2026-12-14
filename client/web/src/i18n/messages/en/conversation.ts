@@ -128,7 +128,7 @@ export const conversation = {
       openCard: "Notes and status…",
     },
     marks: {
-      blocked: "Blocked",
+      active: "In progress",
       parked: "Parked",
       done: "Ended",
       badge: (label: string) => `Status: ${label}`,
@@ -190,7 +190,7 @@ export const conversation = {
         running: (count: number) => `${String(count)} running`,
         approval: (count: number) => `${String(count)} ${count === 1 ? "needs" : "need"} confirmation`,
         error: (count: number) => `${String(count)} failed`,
-        blocked: (count: number) => `${String(count)} blocked`,
+        active: (count: number) => `${String(count)} in progress`,
         parked: (count: number) => `${String(count)} parked`,
         done: (count: number) => `${String(count)} ended`,
       },

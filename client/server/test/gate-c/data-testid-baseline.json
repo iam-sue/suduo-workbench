@@ -1,7 +1,7 @@
 {
   "scope": "web/src/**/*.tsx",
   "attribute": "data-testid",
-  "total": 1754,
+  "total": 1757,
   "files": {
     "web/src/app/LocalAuthRequiredPage.tsx": [
       "local-auth-required"
@@ -429,23 +429,26 @@
       "work-mode-worker"
     ],
     "web/src/features/desk/DeskPage.tsx": [
+      "desk-batch-apply",
       "desk-card",
       "desk-card-menu",
       "desk-card-note",
       "desk-card-note-edit",
       "desk-card-open",
+      "desk-card-select",
+      "desk-card-state",
       "desk-card-stop",
-      "desk-card-toggle-read",
       "desk-card-unread",
       "desk-column",
-      "desk-column-more",
       "desk-empty",
+      "desk-folded-group",
       "desk-load-failed",
       "desk-mark-all-read",
       "desk-notify-hint",
       "desk-offline",
       "desk-page",
-      "desk-scope"
+      "desk-scope",
+      "desk-select-toggle"
     ],
     "web/src/features/lark/board/BoardSourceSwitch.tsx": [
       "board-source-switch"

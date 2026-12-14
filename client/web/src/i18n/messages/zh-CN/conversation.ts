@@ -144,9 +144,9 @@ export const conversation = {
       /** 「…」里打开卡片（会话列表标记与备注卡片 4.5，放在「置顶」下面）。 */
       openCard: "备注与标记…",
     },
-    /** 会话与需求组的标记（会话列表标记与备注卡片 R1）：卡住 / 搁置 / 已结束（原「已完成」，会话列表已结束分栏 R1）。 */
+    /** 会话与需求组的标记：推进中 / 搁置 / 已结束。 */
     marks: {
-      blocked: "卡住",
+      active: "推进中",
       parked: "搁置",
       done: "已结束",
       /** 读屏与悬停：小标签的全称。 */
@@ -211,7 +211,7 @@ export const conversation = {
         running: (count: number) => `${String(count)} 运行中`,
         approval: (count: number) => `${String(count)} 等你确认`,
         error: (count: number) => `${String(count)} 上一轮失败`,
-        blocked: (count: number) => `${String(count)} 卡住`,
+        active: (count: number) => `${String(count)} 推进中`,
         parked: (count: number) => `${String(count)} 搁置`,
         done: (count: number) => `${String(count)} 已结束`,
       },

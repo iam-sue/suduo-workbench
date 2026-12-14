@@ -1,15 +1,25 @@
 import { once } from "node:events";
 import type { ServerResponse } from "node:http";
-import type { DeskStreamEvent, ListDeskResponse, Locale } from "@suduo/client-contracts";
+import {
+  DESK_MANUAL_STATES,
+  type BatchSetDeskStateRequest,
+  type BatchSetDeskStateResponse,
+  type DeskManualState,
+  type DeskStreamEvent,
+  type ListDeskResponse,
+  type Locale,
+} from "@suduo/client-contracts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ApiError } from "../../../application/api-error.js";
 import type { DeskHub, DeskSignal } from "../../../application/desk/desk-hub.js";
 import type { DeskService } from "../../../application/desk/desk-service.js";
+import type { SessionMarkRepository } from "../../db/repositories/session-mark-repository.js";
 import type { SessionReadRepository } from "../../db/repositories/session-read-repository.js";
 
 export interface DeskRouteDependencies {
   desk: Pick<DeskService, "list" | "item">;
   reads: Pick<SessionReadRepository, "deskRootOf" | "markSeen" | "setUnread" | "markAllSeen">;
+  marks: Pick<SessionMarkRepository, "update" | "clearSessionMark">;
   hub: Pick<DeskHub, "publish" | "subscribe">;
   activity?: { retainStream(): () => void };
   sseHeartbeatMs?: number;
@@ -18,11 +28,12 @@ export interface DeskRouteDependencies {
 }
 
 /**
- * 「进行中」看板与未读（进行中看板与会话完成提醒 §3.5）。已读是个人状态：以最后一次写为准、不比对版本、
- * 不要求幂等键（重复调用结果一样，ADR-0004）；不核对会话在不在，对不上的看板不显示。
+ * 「进行中」看板与未读（进行中看板与会话完成提醒 §3.5、进行中看板状态手动管理 §5）。
+ * 已读与卡片状态是个人状态：以最后一次写为准、不比对版本、不要求幂等键（重复调用结果一样，ADR-0004）；
+ * 不核对会话在不在，对不上的看板不显示。
  */
 export function registerDeskRoutes(server: FastifyInstance, dependencies: DeskRouteDependencies): void {
-  const { desk, reads, hub } = dependencies;
+  const { desk, reads, marks, hub } = dependencies;
 
   server.get("/api/v1/desk", async (request): Promise<ListDeskResponse> => ({ items: desk.list(request.locale) }));
 
@@ -65,6 +76,49 @@ export function registerDeskRoutes(server: FastifyInstance, dependencies: DeskRo
     for (const sessionId of sessionIds) hub.publish({ type: "changed", sessionId });
     return { sessionIds };
   });
+
+  // 批量改卡片状态（M2 / M3）：逐个写，不做全成全败（ADR-0004）；active/parked/done 同时记看过，unread 清标记并标未读。
+  server.post("/api/v1/desk/state", async (request): Promise<BatchSetDeskStateResponse> => {
+    const { sessionIds, state } = parseBatchStateBody(request.body);
+    const updated: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of sessionIds) {
+      const root = reads.deskRootOf(rawId);
+      if (seen.has(root)) continue;
+      seen.add(root);
+      try {
+        if (state === "unread") {
+          marks.clearSessionMark(root);
+          reads.setUnread(root, true);
+        } else {
+          marks.update("session", root, { mark: state });
+          reads.markSeen(root);
+        }
+        hub.publish({ type: "changed", sessionId: root });
+        updated.push(root);
+      } catch {
+        // 逐个写，不做全成全败：单项失败跳过，继续处理其余。
+      }
+    }
+    return { sessionIds: updated };
+  });
+}
+
+function parseBatchStateBody(body: unknown): BatchSetDeskStateRequest {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    throw new ApiError(400, "VALIDATION_ERROR", (t) => t.http.bodyMustBeObject);
+  }
+  const fields = body as Record<string, unknown>;
+  const rawState = fields["state"];
+  const state = DESK_MANUAL_STATES.find((entry): entry is DeskManualState => entry === rawState);
+  if (state === undefined) {
+    throw new ApiError(400, "VALIDATION_ERROR", (t) => t.desk.stateInvalid);
+  }
+  const rawIds = fields["sessionIds"];
+  if (!Array.isArray(rawIds) || !rawIds.every((id): id is string => typeof id === "string" && id.trim() !== "")) {
+    throw new ApiError(400, "VALIDATION_ERROR", (t) => t.desk.sessionIdsInvalid);
+  }
+  return { sessionIds: rawIds, state };
 }
 
 function parseSessionId(value: string): string {

@@ -23,6 +23,8 @@ function desk(unread: boolean, finishedAt: number): ListDeskResponse {
         treeRunningSince: null,
         needs: [],
         mark: { mark: null, noteFirstLine: null, noteHasMore: false },
+        state: unread ? "unread" : "active",
+        stateSource: "system",
       },
     ],
   };

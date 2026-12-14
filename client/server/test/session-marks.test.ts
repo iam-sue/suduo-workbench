@@ -77,15 +77,15 @@ describe("标记仓储", () => {
       // 再标同一种：时间不变；换一种：时间换成这次的。
       marks.update("session", "s1", { mark: "parked" }, 3_000);
       expect(mark(marks, "session", "s1")?.markedAt).toBe(1_000);
-      marks.update("session", "s1", { mark: "blocked" }, 4_000);
-      expect(mark(marks, "session", "s1")).toMatchObject({ mark: "blocked", markedAt: 4_000, noteUpdatedAt: 2_000 });
+      marks.update("session", "s1", { mark: "active" }, 4_000);
+      expect(mark(marks, "session", "s1")).toMatchObject({ mark: "active", markedAt: 4_000, noteUpdatedAt: 2_000 });
       // 备注内容没变：备注时间不变；末尾空白去掉、开头缩进保留；只有空白 = 删掉。
       marks.update("session", "s1", { note: "等 LK-3 后端合完再来\n字段表在 docs/  \n" }, 5_000);
       expect(mark(marks, "session", "s1")?.noteUpdatedAt).toBe(2_000);
       marks.update("session", "s1", { note: "  - 第一条\n" }, 6_000);
       expect(mark(marks, "session", "s1")).toMatchObject({ note: "  - 第一条", noteUpdatedAt: 6_000 });
       marks.update("session", "s1", { note: "   \n" }, 7_000);
-      expect(mark(marks, "session", "s1")).toMatchObject({ mark: "blocked", note: null, noteUpdatedAt: null });
+      expect(mark(marks, "session", "s1")).toMatchObject({ mark: "active", note: null, noteUpdatedAt: null });
       expect(marks.update("session", "s1", { mark: null }, 8_000)).toEqual({ item: null, overwrittenNote: null });
       expect(marks.list()).toEqual([]);
       // 清掉本来就没有的：不报错，也不留空行。
@@ -119,10 +119,11 @@ describe("标记仓储", () => {
     });
   });
 
-  it("你发消息：会话自己和所在需求组的「已完成」取消并记下时间；卡住 / 搁置不动；别的需求不动", () => {
+  it("你发消息：会话自己的任何标记都清掉且不写 doneClearedAt（无备注删行）；需求组仍只取消已结束并记下时间；别的需求不动", () => {
     withDatabase((database, marks, newSession) => {
       const dev = newSession();
       const lark = newSession();
+      const parked = newSession();
       linkRequirement(database, dev, "req-12");
       linkRequirement(database, newSession(), "req-9");
       linkRow(database, lark, "item-3");
@@ -130,25 +131,45 @@ describe("标记仓储", () => {
       marks.update("requirement", "req-12", { mark: "done" }, 1_000);
       marks.update("requirement", "req-9", { mark: "done" }, 1_000);
       marks.update("external_item", "item-3", { mark: "parked" }, 1_000);
-      marks.update("session", lark, { mark: "blocked" }, 1_000);
+      marks.update("session", lark, { mark: "active" }, 1_000);
+      marks.update("session", parked, { mark: "parked" }, 1_000);
 
       marks.afterUserMessage(dev);
       const devMark = mark(marks, "session", dev);
-      expect(devMark).toMatchObject({ mark: null, markedAt: null, note: "压测做完了" });
-      expect(devMark?.doneClearedAt).toBeGreaterThan(1_000);
+      expect(devMark).toMatchObject({ mark: null, markedAt: null, note: "压测做完了", doneClearedAt: null });
       expect(mark(marks, "requirement", "req-12")).toMatchObject({ mark: null });
       expect(mark(marks, "requirement", "req-12")?.doneClearedAt).not.toBeNull();
       expect(mark(marks, "requirement", "req-9")).toMatchObject({ mark: "done", doneClearedAt: null });
 
       marks.afterUserMessage(lark);
-      expect(mark(marks, "session", lark)).toMatchObject({ mark: "blocked", doneClearedAt: null });
+      // 会话自己的 active 被清掉且无备注直接删行；外部条目组的 parked 保持不变。
+      expect(mark(marks, "session", lark)).toBeNull();
       expect(mark(marks, "external_item", "item-3")).toMatchObject({ mark: "parked", doneClearedAt: null });
 
+      marks.afterUserMessage(parked);
+      expect(mark(marks, "session", parked)).toBeNull();
+
       // 人再改标记：「刚被自动取消」的记号清掉（不再提示）；只剩这个记号的一条也一并删掉。
-      marks.update("session", dev, { mark: "done" }, 9_000);
-      expect(mark(marks, "session", dev)).toMatchObject({ mark: "done", markedAt: 9_000, doneClearedAt: null });
       marks.update("requirement", "req-12", { mark: null }, 9_000);
       expect(mark(marks, "requirement", "req-12")).toBeNull();
+    });
+  });
+
+  it("clearSessionMark：只清会话的 mark 与 markedAt，备注保留，无别的内容时删行，需求组不受影响", () => {
+    withDatabase((_database, marks) => {
+      marks.update("session", "with-note", { mark: "parked", note: "等设计稿" }, 1_000);
+      marks.update("session", "mark-only", { mark: "done" }, 1_000);
+      marks.update("requirement", "mark-only", { mark: "done" }, 1_000);
+
+      marks.clearSessionMark("with-note", 2_000);
+      expect(mark(marks, "session", "with-note")).toMatchObject({ mark: null, markedAt: null, note: "等设计稿", noteUpdatedAt: 1_000 });
+
+      marks.clearSessionMark("mark-only", 2_000);
+      expect(mark(marks, "session", "mark-only")).toBeNull();
+      expect(mark(marks, "requirement", "mark-only")).toMatchObject({ mark: "done" });
+
+      // 没有标记的会话调用不报错。
+      marks.clearSessionMark("never", 2_000);
     });
   });
 
@@ -231,7 +252,7 @@ describe("标记接口（HTTP，经 createSuDuoApplication 装配）", () => {
       expect(put.statusCode).toBe(200);
       expect(put.json()).toMatchObject({ item: { kind: "session", targetId: archived.id, mark: "parked", note: "等 LK-3 后端合完再来" }, overwrittenNote: null });
       expect((await call("PUT", `/api/v1/session-marks/session/${removed.id}`, { mark: "done" })).statusCode).toBe(200);
-      expect((await call("PUT", "/api/v1/session-marks/requirement/req-12", { mark: "blocked" })).statusCode).toBe(200);
+      expect((await call("PUT", "/api/v1/session-marks/requirement/req-12", { mark: "active" })).statusCode).toBe(200);
       expect((await call("PUT", "/api/v1/session-marks/external_item/item-3", { note: "a".repeat(2000) })).statusCode).toBe(200);
       // 空对象：什么也不改。
       expect((await call("PUT", "/api/v1/session-marks/external_item/item-3", {})).json()).toMatchObject({ item: { note: "a".repeat(2000) } });

@@ -108,7 +108,7 @@ export const session = {
   /** 会话列表的标记与备注（/api/v1/session-marks）。 */
   markKindInvalid: "标记对象的类型仅允许 session / requirement / external_item",
   markTargetInvalid: "标记对象的 id 不能为空，前后不能有空白",
-  markValueInvalid: "mark 仅允许 blocked / parked / done 或 null",
+  markValueInvalid: "mark 仅允许 active / parked / done 或 null",
   noteInvalid: (max: number) => `note 须是字符串或 null，不超过 ${String(max)} 字`,
   noteBasisInvalid: "noteBasis 须是毫秒时间戳或 null",
 

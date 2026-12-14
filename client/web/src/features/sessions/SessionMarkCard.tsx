@@ -8,7 +8,7 @@ import {
   type UpdateSessionMarkResponse,
 } from "@suduo/client-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { CirclePauseIcon, ExternalLinkIcon, OctagonAlertIcon, SquareCheckIcon, StickyNoteIcon, type LucideIcon } from "lucide-react";
+import { CirclePauseIcon, CirclePlayIcon, ExternalLinkIcon, SquareCheckIcon, StickyNoteIcon, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import { useT } from "../../i18n/provider.js";
 import { formatDateTime, formatRelativeTime } from "../../ui/format.js";
@@ -29,13 +29,13 @@ import type { GroupMarkCounts, SourceGroup } from "./session-list.js";
  */
 
 const MARK_ICONS: Record<SessionMarkValue, LucideIcon> = {
-  blocked: OctagonAlertIcon,
+  active: CirclePlayIcon,
   parked: CirclePauseIcon,
   done: SquareCheckIcon,
 };
 
 const MARK_TONES: Record<SessionMarkValue, string> = {
-  blocked: "bg-warning-soft text-warning",
+  active: "bg-primary-soft text-primary-text",
   parked: "bg-muted text-status-hold",
   done: "bg-success-soft text-success",
 };
@@ -716,7 +716,7 @@ export function GroupCardContent({
   control: MarkCardControl;
 }) {
   const text = useT().conversation.list.card;
-  const parts = (["running", "approval", "error", "blocked", "parked", "done"] as const)
+  const parts = (["running", "approval", "error", "active", "parked", "done"] as const)
     .filter((key) => counts[key] > 0)
     .map((key) => text.counts[key](counts[key]));
   return (

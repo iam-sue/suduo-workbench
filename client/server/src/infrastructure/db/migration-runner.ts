@@ -175,7 +175,12 @@ const SESSION_READS_URL = new URL(
   import.meta.url,
 );
 
-const V2_MIGRATION_VERSIONS = new Set([1, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+const SESSION_MARK_ACTIVE_URL = new URL(
+  "./migrations/041_session_mark_active.sql",
+  import.meta.url,
+);
+
+const V2_MIGRATION_VERSIONS = new Set([1, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
 
 export function loadM1Migrations(): Migration[] {
   return [
@@ -343,6 +348,11 @@ export function loadM1Migrations(): Migration[] {
       version: 40,
       name: "session_reads",
       sql: readFileSync(SESSION_READS_URL, "utf8"),
+    },
+    {
+      version: 41,
+      name: "session_mark_active",
+      sql: readFileSync(SESSION_MARK_ACTIVE_URL, "utf8"),
     },
   ];
 }

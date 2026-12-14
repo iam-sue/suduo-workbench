@@ -309,7 +309,7 @@ describe("029 会话标题来源", () => {
         tableId: "table",
         recordId: "rec",
       });
-      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
       const sources = Object.fromEntries(
         database
           .prepare("SELECT id, title_source, title_attempts FROM sessions ORDER BY id")

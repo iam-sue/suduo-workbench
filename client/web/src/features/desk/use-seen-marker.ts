@@ -44,7 +44,11 @@ export function useSeenMarker(sessionId: string): void {
           : {
               items: previous.items.map((candidate) =>
                 candidate.session.id === sessionId && candidate.session.readState !== undefined
-                  ? { ...candidate, session: { ...candidate.session, readState: { ...candidate.session.readState, unread: false } } }
+                  ? {
+                      ...candidate,
+                      state: candidate.state === "unread" ? "active" : candidate.state,
+                      session: { ...candidate.session, readState: { ...candidate.session.readState, unread: false } },
+                    }
                   : candidate,
               ),
             },

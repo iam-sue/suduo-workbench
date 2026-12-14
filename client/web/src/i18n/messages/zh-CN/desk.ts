@@ -1,8 +1,8 @@
-/** 「进行中」看板、会话未读与完成提醒（进行中看板与会话完成提醒）。 */
+/** 「进行中」看板、会话未读与完成提醒（进行中看板与会话完成提醒、进行中看板状态手动管理）。 */
 export const desk = {
   page: {
     title: "进行中",
-    description: "所有项目里正在做的会话：哪些要你处理、哪些在跑、哪些跑完了还没看。",
+    description: "所有项目里正在做的会话：需要你处理的、在跑的、完成没看的和推进中的。",
     summary: (running: number, needs: number, unread: number) => `在跑 ${String(running)} · 等你 ${String(needs)} · 没看 ${String(unread)}`,
     scopeLabel: "范围",
     scopeAll: "全部项目",
@@ -19,7 +19,7 @@ export const desk = {
     },
     empty: {
       title: "现在没有进行中的会话",
-      body: "开一个会话干活，它在跑、跑完、等你确认时都会出现在这里。",
+      body: "开一个会话干活，它在跑、跑完、等你确认或推进中时都会出现在这里。",
       action: "去会话",
     },
   },
@@ -27,13 +27,27 @@ export const desk = {
     needs_me: "需要我",
     running: "在跑",
     unread: "完成没看",
-    seen_today: "今天看过",
+    active: "推进中",
+  },
+  states: {
+    active: "推进中",
+    parked: "搁置",
+    done: "已结束",
+    unread: "完成没看",
   },
   column: {
     empty: "没有",
-    more: (count: number) => `还有 ${String(count)} 个`,
-    less: "收起",
     countLabel: (label: string, count: number) => `${label}，${String(count)} 个`,
+  },
+  batch: {
+    toggle: "多选",
+    cancel: "取消",
+    selected: (count: number) => `已选 ${String(count)} 个`,
+    apply: "改成…",
+    applyTitle: "批量改状态",
+    selectCard: (title: string) => `选择 ${title}`,
+    done: (count: number, label: string) => `已把 ${String(count)} 个会话改成「${label}」`,
+    failed: "没能批量改状态",
   },
   card: {
     notePlaceholder: "写一句：这个会话要干嘛 / 下一步",
@@ -59,10 +73,9 @@ export const desk = {
     open: "打开",
     stop: "停止",
     stopFailed: "没能停止",
-    markRead: "标为已读",
-    markUnread: "标为未读",
+    stateFailed: "没能改状态",
     unreadFailed: "没能改已读状态",
-    noteAndMark: "备注与标记…",
+    writeNote: "写备注",
   },
   alert: {
     label: {

@@ -250,7 +250,7 @@ export interface HttpServerDependencies
   /** 跨项目会话列表 GET /api/v1/sessions；optional 保持旧 HTTP 测试工厂兼容。 */
   sessionList?: SessionListService;
   /** 「进行中」看板、未读与全局状态流 /api/v1/desk（迁移 040）；optional 保持旧 HTTP 测试工厂兼容。 */
-  desk?: Pick<DeskRouteDependencies, "desk" | "reads" | "hub">;
+  desk?: Pick<DeskRouteDependencies, "desk" | "reads" | "marks" | "hub">;
   /** 会话列表的置顶 /api/v1/session-pins（迁移 030）；optional 保持旧 HTTP 测试工厂兼容。 */
   sessionPins?: SessionPinRepository;
   /** 会话列表的拖动排序 /api/v1/session-list-order（迁移 031）；optional 保持旧 HTTP 测试工厂兼容。 */

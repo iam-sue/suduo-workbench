@@ -29,6 +29,8 @@ function item(id: string, overrides: Partial<DeskItemDto["session"]> = {}, note:
     treeRunningSince: null,
     needs: [],
     mark: { mark: null, noteFirstLine: note, noteHasMore: false },
+    state: "active",
+    stateSource: "system",
   };
 }
 

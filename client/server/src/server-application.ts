@@ -79,6 +79,7 @@ import { SessionMarkRepository } from "./infrastructure/db/repositories/session-
 import { SessionReadRepository } from "./infrastructure/db/repositories/session-read-repository.js";
 import { DeskHub } from "./application/desk/desk-hub.js";
 import { DeskService } from "./application/desk/desk-service.js";
+import { RequirementStatusCache } from "./application/desk/requirement-status-cache.js";
 import { SessionReadTracker } from "./application/desk/session-read-tracker.js";
 import { ProjectMemoryRepository } from "./infrastructure/db/repositories/project-memory-repository.js";
 import { ProjectMemoryService } from "./application/memory/project-memory-service.js";
@@ -1553,6 +1554,13 @@ export function createSuDuoApplication(
   });
   // 「进行中」看板（进行中看板与会话完成提醒）：一轮结束记未读、发提醒；「需要我」有变化时让看板与铃铛跟着变。
   // 排在 AttentionService 之后订阅账本：看板现取「需要我」时它已经处理过这条事件。
+  const deskRequirementStatus = new RequirementStatusCache({
+    remote: requirementsRemote,
+    hub: deskHub,
+    sessionsForRequirement: (remoteRequirementId) => [
+      ...new Set(requirementSessionRefs.listActiveSessionIdsByRequirementId(remoteRequirementId).map((id) => sessionReads.deskRootOf(id))),
+    ],
+  });
   const deskService = new DeskService({
     list: sessionListRepository,
     sessionList: sessionListService,
@@ -1560,8 +1568,9 @@ export function createSuDuoApplication(
     reads: sessionReads,
     attention: attentionService,
     marks: sessionMarks,
+    requirementStatus: deskRequirementStatus,
   });
-  const readTracker = new SessionReadTracker({ reads: sessionReads, events, sessions, hub: deskHub });
+  const readTracker = new SessionReadTracker({ reads: sessionReads, events, sessions, marks: sessionMarks, hub: deskHub });
   const releaseReadTracker = broker.subscribeAll((event) => readTracker.onEvent(event));
   const releaseDeskAttention = attentionService.subscribe((change) => {
     deskHub.publish({ type: "attention" });
@@ -1586,6 +1595,7 @@ export function createSuDuoApplication(
   });
   remoteConnectionChanged = () => {
     opsTools.dropCache();
+    deskRequirementStatus.clear();
     remoteEvents.restart();
     presence.restart();
     tokenRefresher.reschedule();
@@ -1714,7 +1724,7 @@ export function createSuDuoApplication(
     roomShare: roomShareService,
     remoteAccess: remoteAccessService,
     attention: attentionService,
-    desk: { desk: deskService, reads: sessionReads, hub: deskHub },
+    desk: { desk: deskService, reads: sessionReads, marks: sessionMarks, hub: deskHub },
     push: pushService,
     voice: voiceService,
     remoteEvents,

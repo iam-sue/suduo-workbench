@@ -799,7 +799,7 @@ export interface GroupMarkCounts {
   running: number;
   approval: number;
   error: number;
-  blocked: number;
+  active: number;
   parked: number;
   done: number;
 }
@@ -809,7 +809,7 @@ export function groupMarkCounts(
   statusOf: (item: SessionListItemDto) => SessionUiStatus,
   marks: SessionMarks | undefined,
 ): GroupMarkCounts {
-  const counts: GroupMarkCounts = { total: sessions.length, running: 0, approval: 0, error: 0, blocked: 0, parked: 0, done: 0 };
+  const counts: GroupMarkCounts = { total: sessions.length, running: 0, approval: 0, error: 0, active: 0, parked: 0, done: 0 };
   for (const item of sessions) {
     const status = statusOf(item);
     if (status === "running" || status === "approval" || status === "error") counts[status] += 1;

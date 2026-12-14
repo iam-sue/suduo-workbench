@@ -188,7 +188,7 @@ describe("会话列表标记 · 分组模型", () => {
       running: 1,
       approval: 1,
       error: 0,
-      blocked: 0,
+      active: 0,
       parked: 1,
       done: 1,
     });
@@ -323,12 +323,12 @@ describe("会话列表标记 · 界面", () => {
       requirementItem("b", NOW - 1_000, "r1", { runStatus: { running: false, pendingApprovals: 1, lastTurnOutcome: null } }),
       item("g", { lastActivityAt: NOW - 2_000 }),
     ];
-    const marks = toSessionMarks([mark("session", "a", { mark: "blocked", markedAt: 1, note: "等后端" }), done("session", "b", 1), mark("session", "g", { note: "备注" })]);
+    const marks = toSessionMarks([mark("session", "a", { mark: "active", markedAt: 1, note: "等后端" }), done("session", "b", 1), mark("session", "g", { note: "备注" })]);
     const props = { ...baseProps, items, marks, collapseScope: "p1" };
     const node = await render(<SessionList {...props} />);
     const badge = node.querySelector('[data-session-id="a"] [data-testid="session-mark-badge"]');
-    expect(badge?.getAttribute("data-mark")).toBe("blocked");
-    expect(badge?.textContent).toContain("标记：卡住");
+    expect(badge?.getAttribute("data-mark")).toBe("active");
+    expect(badge?.textContent).toContain("标记：推进中");
     expect(node.querySelector('[data-session-id="a"] [data-testid="session-note-indicator"]')).not.toBeNull();
     expect(node.querySelector('[data-session-id="g"] [data-testid="session-mark-badge"]')).toBeNull();
     expect(node.querySelector('[data-session-id="g"] [data-testid="session-note-indicator"]')).not.toBeNull();
@@ -634,18 +634,18 @@ describe("会话列表标记 · 界面", () => {
       item("g", { lastActivityAt: NOW - 2_000 }),
     ];
     const onOpenGroup = vi.fn();
-    const onUpdateMark = vi.fn(async () => response(mark("requirement", "r1", { mark: "blocked", markedAt: 1 })));
+    const onUpdateMark = vi.fn(async () => response(mark("requirement", "r1", { mark: "active", markedAt: 1 })));
     await render(
       <SessionList
         {...baseProps}
         items={items}
-        marks={toSessionMarks([mark("requirement", "r1", { mark: "blocked", markedAt: 1, note: "等后端" }), done("session", "b", 1)])}
+        marks={toSessionMarks([mark("requirement", "r1", { mark: "active", markedAt: 1, note: "等后端" }), done("session", "b", 1)])}
         onUpdateMark={onUpdateMark}
         onOpenGroup={onOpenGroup}
         onReorder={noop}
       />,
     );
-    expect(document.querySelector('[data-group-key="requirement:r1"] [data-testid="session-mark-badge"]')?.getAttribute("data-mark")).toBe("blocked");
+    expect(document.querySelector('[data-group-key="requirement:r1"] [data-testid="session-mark-badge"]')?.getAttribute("data-mark")).toBe("active");
     await openMenu("「REQ-12 订单导出」的更多操作");
     await choose("备注与标记…");
     expect(card()?.querySelector('[data-testid="session-group-card-counts"]')?.textContent).toBe("2 个会话 · 1 运行中 · 1 已结束");

@@ -174,6 +174,22 @@ export class RequirementSessionRefRepository {
       .run({ sessionId, contextMode });
   }
 
+  /** 某条远程需求关联的未归档普通会话 id（看板远程需求状态刷新通知用）。 */
+  listActiveSessionIdsByRequirementId(remoteRequirementId: string): string[] {
+    return this.database
+      .prepare(
+        [
+          "SELECT ref.session_id FROM v2_requirement_session_refs ref",
+          "JOIN sessions session ON session.id = ref.session_id",
+          "WHERE ref.remote_requirement_id = @remoteRequirementId",
+          "AND session.state IN ('starting', 'active', 'error')",
+          "AND session.kind = 'normal'",
+        ].join(" "),
+      )
+      .all<{ session_id: string }>({ remoteRequirementId })
+      .map((row) => row.session_id);
+  }
+
   /**
    * 每条远程需求在本机关联的未删除会话数（含已归档）。没有会话的需求不出现在结果里。
    */

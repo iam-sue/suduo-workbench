@@ -1,7 +1,24 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import type { DeskItemDto, ListDeskResponse, SessionMarkDto } from "@suduo/client-contracts";
-import { BellIcon, CheckCheckIcon, CircleStopIcon, MoreHorizontalIcon, StickyNoteIcon, XIcon } from "lucide-react";
+import {
+  DESK_MANUAL_STATES,
+  type DeskItemDto,
+  type DeskManualState,
+  type ListDeskResponse,
+  type SessionMarkDto,
+} from "@suduo/client-contracts";
+import {
+  BellIcon,
+  CheckCheckIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleStopIcon,
+  ListChecksIcon,
+  MoreHorizontalIcon,
+  StickyNoteIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client.js";
 import { useCurrentProject } from "../../app/project-context.js";
@@ -15,9 +32,17 @@ import { showMessage } from "../../ui/message.js";
 import { sessionUiStatus } from "../../ui/session-status.js";
 import { usePersistentChoice, usePersistentState } from "../../ui/use-persistent-state.js";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AdaptiveMenu, AdaptiveMenuContent, AdaptiveMenuItem, AdaptiveMenuTrigger } from "@/components/ui/adaptive-menu";
+import {
+  AdaptiveMenu,
+  AdaptiveMenuContent,
+  AdaptiveMenuItem,
+  AdaptiveMenuSeparator,
+  AdaptiveMenuTrigger,
+} from "@/components/ui/adaptive-menu";
 import { cn } from "@/lib/utils";
 import { readNotifyPermission, useNotifyState } from "../settings/notify-preference.js";
 import { SessionStatusDot } from "../sessions/SessionStatusDot.js";
@@ -25,15 +50,21 @@ import { MarkCard, SessionCardContent, type MarkCardHandle } from "../sessions/S
 import { useSessionMarks } from "../sessions/session-marks.js";
 import { formatElapsed } from "../sessions/stream/describe.js";
 import { deskKeys, useDesk } from "./DeskProvider.js";
-import { DESK_COLUMNS, filterByProject, groupDesk, lastActivityOf, type DeskColumn } from "./model.js";
+import {
+  DESK_COLUMNS,
+  DESK_FOLDED_GROUPS,
+  filterByProject,
+  groupDesk,
+  lastActivityOf,
+  type DeskColumn,
+  type DeskFoldedGroup,
+} from "./model.js";
 
-/** 「今天看过」一列默认只放这么多张，再多点「还有 n 个」展开。 */
-const SEEN_TODAY_LIMIT = 8;
 const NOTIFY_HINT_DISMISSED_KEY = "suduo.desk.notifyHintDismissed";
 
 /**
- * 「进行中」看板（进行中看板与会话完成提醒 §4.3）：所有项目里正在做的会话分四列——需要我、在跑、完成没看、今天看过。
- * 数据来自外壳上的 DeskProvider（一条实时流）；这里只负责分列、过滤与卡片上的操作。
+ * 「进行中」看板（进行中看板状态手动管理 §3、§5）：所有项目里正在做的会话按 state 分四列（需要我、在跑、完成没看、推进中），
+ * 下方折叠区展示「搁置 / 已结束」。数据来自外壳上的 DeskProvider（一条实时流）；这里负责分组、过滤、单张与批量改状态。
  */
 export function DeskPage() {
   const t = useT();
@@ -44,6 +75,10 @@ export function DeskPage() {
   const [scope, setScope] = usePersistentChoice<"all" | "current">("suduo.desk.scope", ["all", "current"], "all");
   const desk = useDesk();
   const [now, setNow] = useState(() => Date.now());
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
@@ -53,9 +88,13 @@ export function DeskPage() {
     () => (desk.items === undefined ? undefined : filterByProject(desk.items, scope === "current" ? (project?.id ?? null) : null)),
     [desk.items, scope, project?.id],
   );
-  // 分列按分钟级的「今天」算，不跟着每秒的计时重排。
-  const minute = Math.floor(now / 60_000);
-  const columns = useMemo(() => (visible === undefined ? undefined : groupDesk(visible, minute * 60_000)), [visible, minute]);
+  const columns = useMemo(() => (visible === undefined ? undefined : groupDesk(visible)), [visible]);
+
+  const visibleIdSet = useMemo(() => new Set((visible ?? []).map((item) => item.session.id)), [visible]);
+  const activeSelectedIds = useMemo(
+    () => [...selectedIds].filter((id) => visibleIdSet.has(id)),
+    [selectedIds, visibleIdSet],
+  );
 
   const nameOf = (mark: SessionMarkDto) =>
     mark.kind === "session" ? (desk.items?.find((item) => item.session.id === mark.targetId)?.session.title ?? null) : null;
@@ -73,8 +112,63 @@ export function DeskPage() {
     }
   };
 
+  const setCardState = async (sessionId: string, state: DeskManualState) => {
+    const previous = applyDeskStateLocally(queryClient, new Set([sessionId]), state);
+    try {
+      await api.setDeskState({ sessionIds: [sessionId], state });
+    } catch (cause) {
+      restoreDeskItemsLocally(queryClient, previous);
+      reportFailure(cause, { surface: "action", title: text.card.stateFailed });
+    }
+  };
+
+  const toggleSelect = (sessionId: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
+  };
+
+  const enterSelecting = () => {
+    setSelecting(true);
+    setSelectedIds(new Set());
+  };
+
+  const exitSelecting = () => {
+    setSelecting(false);
+    setSelectedIds(new Set());
+  };
+
+  const applyBatchState = async (state: DeskManualState) => {
+    const ids = activeSelectedIds;
+    if (ids.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    const previous = applyDeskStateLocally(queryClient, new Set(ids), state);
+    try {
+      const { sessionIds } = await api.setDeskState({ sessionIds: ids, state });
+      const updated = new Set(sessionIds);
+      const skipped = new Map<string, DeskItemDto>();
+      for (const [id, entry] of previous) {
+        if (!updated.has(id)) skipped.set(id, entry);
+      }
+      restoreDeskItemsLocally(queryClient, skipped);
+      setSelecting(false);
+      setSelectedIds(new Set());
+      showMessage(text.batch.done(sessionIds.length, text.states[state]), "success");
+    } catch (cause) {
+      restoreDeskItemsLocally(queryClient, previous);
+      reportFailure(cause, { surface: "action", title: text.batch.failed });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const counts = columns === undefined ? null : { running: columns.running.length, needs: columns.needs_me.length, unread: columns.unread.length };
-  const total = columns === undefined ? 0 : DESK_COLUMNS.reduce((sum, column) => sum + columns[column].length, 0);
+  const activeTotal = columns === undefined ? 0 : DESK_COLUMNS.reduce((sum, column) => sum + columns[column].length, 0);
+  const foldedTotal = columns === undefined ? 0 : DESK_FOLDED_GROUPS.reduce((sum, group) => sum + columns[group].length, 0);
+  const allTotal = activeTotal + foldedTotal;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="desk-page">
@@ -86,21 +180,63 @@ export function DeskPage() {
               {counts === null ? text.page.description : text.page.summary(counts.running, counts.needs, counts.unread)}
             </p>
           </div>
-          <SegmentedControl
-            size="sm"
-            aria-label={text.page.scopeLabel}
-            value={scope}
-            onValueChange={setScope}
-            options={[
-              { value: "all", label: text.page.scopeAll },
-              { value: "current", label: project?.name ?? text.page.scopeAll },
-            ]}
-            data-testid="desk-scope"
-          />
-          <Button size="sm" variant="ghost" data-testid="desk-mark-all-read" disabled={(counts?.unread ?? 0) === 0} onClick={() => void markAllRead()}>
-            <CheckCheckIcon />
-            {text.page.markAllRead}
-          </Button>
+          {selecting ? (
+            <div className="flex flex-wrap items-center gap-2 max-md:w-full">
+              <span className="text-small font-medium text-foreground tabular-nums">
+                {text.batch.selected(activeSelectedIds.length)}
+              </span>
+              <AdaptiveMenu modal={false}>
+                <AdaptiveMenuTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={activeSelectedIds.length === 0 || batchBusy}
+                    data-testid="desk-batch-apply"
+                  >
+                    {text.batch.apply}
+                    <ChevronDownIcon />
+                  </Button>
+                </AdaptiveMenuTrigger>
+                <AdaptiveMenuContent align="end" className="w-44" title={text.batch.applyTitle}>
+                  {DESK_MANUAL_STATES.map((targetState) => (
+                    <AdaptiveMenuItem
+                      key={targetState}
+                      onSelect={() => void applyBatchState(targetState)}
+                      data-testid="desk-card-state"
+                      data-state={targetState}
+                    >
+                      {text.states[targetState]}
+                    </AdaptiveMenuItem>
+                  ))}
+                </AdaptiveMenuContent>
+              </AdaptiveMenu>
+              <Button size="sm" variant="ghost" onClick={exitSelecting} data-testid="desk-select-toggle">
+                {text.batch.cancel}
+              </Button>
+            </div>
+          ) : (
+            <>
+              <SegmentedControl
+                size="sm"
+                aria-label={text.page.scopeLabel}
+                value={scope}
+                onValueChange={setScope}
+                options={[
+                  { value: "all", label: text.page.scopeAll },
+                  { value: "current", label: project?.name ?? text.page.scopeAll },
+                ]}
+                data-testid="desk-scope"
+              />
+              <Button size="sm" variant="ghost" data-testid="desk-mark-all-read" disabled={(counts?.unread ?? 0) === 0} onClick={() => void markAllRead()}>
+                <CheckCheckIcon />
+                {text.page.markAllRead}
+              </Button>
+              <Button size="sm" variant="outline" data-testid="desk-select-toggle" disabled={allTotal === 0} onClick={enterSelecting}>
+                <ListChecksIcon />
+                {text.batch.toggle}
+              </Button>
+            </>
+          )}
         </header>
 
         <NotifyHint text={text} onEnable={() => void navigate({ to: "/settings/$section", params: { section: "notifications" } })} />
@@ -124,7 +260,7 @@ export function DeskPage() {
               <Skeleton key={column} className="h-40" />
             ))}
           </div>
-        ) : total === 0 ? (
+        ) : allTotal === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-16 text-center" data-testid="desk-empty">
             <p className="m-0 text-small font-medium text-foreground">{text.page.empty.title}</p>
             <p className="m-0 text-caption text-subtle-foreground">{text.page.empty.body}</p>
@@ -133,18 +269,44 @@ export function DeskPage() {
             </Button>
           </div>
         ) : (
-          <div className="grid items-start gap-3 min-[1100px]:grid-cols-4">
-            {DESK_COLUMNS.map((column) => (
-              <DeskColumnView
-                key={column}
-                column={column}
-                items={columns[column]}
-                now={now}
-                marks={marks}
-                onUpdateMark={(item, change) => updateMark("session", item.session.id, change, item.session.title || text.card.untitled)}
-              />
-            ))}
-          </div>
+          <>
+            <div className="grid items-start gap-3 min-[1100px]:grid-cols-4">
+              {DESK_COLUMNS.map((column) => (
+                <DeskColumnView
+                  key={column}
+                  column={column}
+                  items={columns[column]}
+                  now={now}
+                  marks={marks}
+                  selecting={selecting}
+                  selectedIds={selectedIds}
+                  onToggleSelect={toggleSelect}
+                  onSetState={setCardState}
+                  onUpdateMark={(item, change) => updateMark("session", item.session.id, change, item.session.title || text.card.untitled)}
+                />
+              ))}
+            </div>
+            {foldedTotal > 0 ? (
+              <div className="flex flex-col gap-3">
+                {DESK_FOLDED_GROUPS.map((group) =>
+                  columns[group].length === 0 ? null : (
+                    <DeskFoldedGroupView
+                      key={group}
+                      group={group}
+                      items={columns[group]}
+                      now={now}
+                      marks={marks}
+                      selecting={selecting}
+                      selectedIds={selectedIds}
+                      onToggleSelect={toggleSelect}
+                      onSetState={setCardState}
+                      onUpdateMark={(item, change) => updateMark("session", item.session.id, change, item.session.title || text.card.untitled)}
+                    />
+                  ),
+                )}
+              </div>
+            ) : null}
+          </>
         )}
       </div>
     </div>
@@ -158,57 +320,139 @@ function DeskColumnView({
   items,
   now,
   marks,
+  selecting,
+  selectedIds,
+  onToggleSelect,
+  onSetState,
   onUpdateMark,
 }: {
   column: DeskColumn;
   items: DeskItemDto[];
   now: number;
   marks: ReadonlyMap<string, SessionMarkDto>;
+  selecting: boolean;
+  selectedIds: ReadonlySet<string>;
+  onToggleSelect(sessionId: string): void;
+  onSetState(sessionId: string, state: DeskManualState): Promise<void>;
   onUpdateMark: UpdateMark;
 }) {
   const text = useT().desk;
-  const [expanded, setExpanded] = useState(false);
-  const limited = column === "seen_today" && !expanded && items.length > SEEN_TODAY_LIMIT;
-  const shown = limited ? items.slice(0, SEEN_TODAY_LIMIT) : items;
   const label = text.columns[column];
   return (
-    <section className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-background p-2" aria-label={text.column.countLabel(label, items.length)} data-testid="desk-column" data-column={column}>
+    <section
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-background p-2"
+      aria-label={text.column.countLabel(label, items.length)}
+      data-testid="desk-column"
+      data-column={column}
+    >
       <h2 className="m-0 flex items-center gap-2 px-1 text-small font-semibold text-foreground">
         {label}
         <span className="rounded-xs bg-muted px-1.5 text-caption font-medium text-muted-foreground tabular-nums">{items.length}</span>
       </h2>
       {items.length === 0 ? <p className="m-0 px-1 py-2 text-caption text-subtle-foreground">{text.column.empty}</p> : null}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {shown.map((item) => (
-          <DeskCard key={item.session.id} item={item} column={column} now={now} mark={marks.get(`session:${item.session.id}`)} onUpdateMark={onUpdateMark} />
+        {items.map((item) => (
+          <DeskCard
+            key={item.session.id}
+            item={item}
+            now={now}
+            mark={marks.get(`session:${item.session.id}`)}
+            selecting={selecting}
+            selected={selectedIds.has(item.session.id)}
+            onToggleSelect={onToggleSelect}
+            onSetState={onSetState}
+            onUpdateMark={onUpdateMark}
+          />
         ))}
       </ul>
-      {column === "seen_today" && items.length > SEEN_TODAY_LIMIT ? (
-        <Button size="sm" variant="ghost" className="self-start" onClick={() => setExpanded(!expanded)} data-testid="desk-column-more">
-          {expanded ? text.column.less : text.column.more(items.length - SEEN_TODAY_LIMIT)}
-        </Button>
-      ) : null}
+    </section>
+  );
+}
+
+function DeskFoldedGroupView({
+  group,
+  items,
+  now,
+  marks,
+  selecting,
+  selectedIds,
+  onToggleSelect,
+  onSetState,
+  onUpdateMark,
+}: {
+  group: DeskFoldedGroup;
+  items: DeskItemDto[];
+  now: number;
+  marks: ReadonlyMap<string, SessionMarkDto>;
+  selecting: boolean;
+  selectedIds: ReadonlySet<string>;
+  onToggleSelect(sessionId: string): void;
+  onSetState(sessionId: string, state: DeskManualState): Promise<void>;
+  onUpdateMark: UpdateMark;
+}) {
+  const text = useT().desk;
+  const [open, setOpen] = usePersistentState(`suduo.desk.folded.${group}`, false);
+  const label = text.states[group];
+  return (
+    <section
+      className="flex min-w-0 flex-col rounded-lg border border-border bg-background p-2"
+      aria-label={text.column.countLabel(label, items.length)}
+      data-testid="desk-folded-group"
+      data-group={group}
+    >
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-2 rounded-sm px-1 py-1 text-left text-small font-semibold text-foreground outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring">
+          <ChevronRightIcon
+            className="size-4 shrink-0 text-subtle-foreground transition-transform group-data-[state=open]:rotate-90"
+            aria-hidden="true"
+          />
+          <span>{label}</span>
+          <span className="rounded-xs bg-muted px-1.5 text-caption font-medium text-muted-foreground tabular-nums">{items.length}</span>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <ul className="m-0 mt-2 grid list-none items-start gap-2 p-0 sm:grid-cols-2 min-[1100px]:grid-cols-4">
+            {items.map((item) => (
+              <DeskCard
+                key={item.session.id}
+                item={item}
+                now={now}
+                mark={marks.get(`session:${item.session.id}`)}
+                selecting={selecting}
+                selected={selectedIds.has(item.session.id)}
+                onToggleSelect={onToggleSelect}
+                onSetState={onSetState}
+                onUpdateMark={onUpdateMark}
+              />
+            ))}
+          </ul>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }
 
 function DeskCard({
   item,
-  column,
   now,
   mark,
+  selecting,
+  selected,
+  onToggleSelect,
+  onSetState,
   onUpdateMark,
 }: {
   item: DeskItemDto;
-  column: DeskColumn;
   now: number;
   mark: SessionMarkDto | undefined;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect(sessionId: string): void;
+  onSetState(sessionId: string, state: DeskManualState): Promise<void>;
   onUpdateMark: UpdateMark;
 }) {
   const t = useT();
   const text = t.desk;
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const session = item.session;
   const title = session.title || text.card.untitled;
   const unread = session.readState?.unread === true;
@@ -225,23 +469,14 @@ function DeskCard({
       reportFailure(cause, { surface: "action", title: text.card.stopFailed });
     }
   };
-  const setUnread = async (next: boolean) => {
-    setReadLocally(queryClient, new Set([session.id]), next);
-    try {
-      await api.setSessionUnread(session.id, next);
-    } catch (cause) {
-      setReadLocally(queryClient, new Set([session.id]), !next);
-      reportFailure(cause, { surface: "action", title: text.card.unreadFailed });
-    }
-  };
 
   const statusLine = (() => {
-    if (column === "running" || (item.treeRunning && column !== "needs_me")) {
+    if (item.state === "running") {
       const elapsed = formatElapsed(now - (item.treeRunningSince ?? now));
       return session.runStatus.running || !selfRunning ? text.card.running(session.runStatus.activity ?? null, elapsed) : text.card.backgroundOnly(elapsed);
     }
     const finishedAt = session.readState?.finishedAt ?? null;
-    if (column === "unread" && finishedAt !== null) {
+    if (item.state === "unread" && finishedAt !== null) {
       const time = formatRelativeTime(finishedAt, new Date(now));
       return session.readState?.outcome === "failed" ? text.card.failed(time) : text.card.finished(time);
     }
@@ -253,18 +488,40 @@ function DeskCard({
       className={cn(
         "group/card relative flex flex-col gap-1.5 rounded-md border border-border bg-card p-2.5 shadow-xs",
         unread && "border-primary/40",
+        selecting && "cursor-pointer select-none",
+        selecting && selected && "border-primary bg-primary/5 ring-1 ring-primary/30",
       )}
       data-testid="desk-card"
       data-session-id={session.id}
       data-unread={unread ? "true" : undefined}
+      data-selected={selecting && selected ? "true" : undefined}
+      onClick={
+        selecting
+          ? (event) => {
+              const target = event.target as HTMLElement | null;
+              if (target?.closest("button, a, input, [role='checkbox'], [role='menuitem']") !== null) return;
+              onToggleSelect(session.id);
+            }
+          : undefined
+      }
       {...handle?.anchorProps}
     >
       <div className="flex items-start gap-2 pr-6">
+        {selecting ? (
+          <Checkbox
+            checked={selected}
+            onCheckedChange={() => onToggleSelect(session.id)}
+            onClick={(event) => event.stopPropagation()}
+            aria-label={text.batch.selectCard(title)}
+            data-testid="desk-card-select"
+            className="mt-0.5"
+          />
+        ) : null}
         <SessionStatusDot status={status} className="mt-0.5" />
         <button
           type="button"
           className={cn("min-w-0 flex-1 cursor-pointer text-left text-small break-words text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring", unread ? "font-semibold" : "font-medium")}
-          onClick={open}
+          onClick={selecting ? () => onToggleSelect(session.id) : open}
           data-testid="desk-card-open"
         >
           {title}
@@ -318,14 +575,30 @@ function DeskCard({
         </AdaptiveMenuTrigger>
         <AdaptiveMenuContent align="end" className="w-44" title={title} {...handle?.menuContentProps}>
           <AdaptiveMenuItem onSelect={open}>{text.card.open}</AdaptiveMenuItem>
-          <AdaptiveMenuItem onSelect={() => void setUnread(!unread)} data-testid="desk-card-toggle-read">
-            {unread ? text.card.markRead : text.card.markUnread}
-          </AdaptiveMenuItem>
+          <AdaptiveMenuSeparator />
+          {DESK_MANUAL_STATES.map((targetState) => {
+            const current = item.state === targetState;
+            return (
+              <AdaptiveMenuItem
+                key={targetState}
+                onSelect={() => void onSetState(session.id, targetState)}
+                data-testid="desk-card-state"
+                data-state={targetState}
+                data-checked={current ? "true" : undefined}
+              >
+                <CheckIcon className={cn("size-4", current ? "text-primary-text!" : "invisible")} aria-hidden="true" />
+                <span>{text.states[targetState]}</span>
+              </AdaptiveMenuItem>
+            );
+          })}
           {handle === null ? null : (
-            <AdaptiveMenuItem onSelect={handle.openFromMenu} data-testid="desk-card-note-edit">
-              <StickyNoteIcon />
-              {text.card.noteAndMark}
-            </AdaptiveMenuItem>
+            <>
+              <AdaptiveMenuSeparator />
+              <AdaptiveMenuItem onSelect={handle.openFromMenu} data-testid="desk-card-note-edit">
+                <StickyNoteIcon />
+                {text.card.writeNote}
+              </AdaptiveMenuItem>
+            </>
           )}
         </AdaptiveMenuContent>
       </AdaptiveMenu>
@@ -382,9 +655,58 @@ function setReadLocally(queryClient: ReturnType<typeof useQueryClient>, ids: Rea
       : {
           items: previous.items.map((item) =>
             ids.has(item.session.id)
-              ? { ...item, session: { ...item.session, readState: { ...(item.session.readState ?? { finishedAt: null, outcome: null }), unread } } }
+              ? {
+                  ...item,
+                  state: !unread && item.state === "unread" ? "active" : item.state,
+                  session: { ...item.session, readState: { ...(item.session.readState ?? { finishedAt: null, outcome: null }), unread } },
+                }
               : item,
           ),
+        },
+  );
+}
+
+/** 先在本地乐观改掉选中项的 state（返回改动前的快照用于失败恢复）。 */
+function applyDeskStateLocally(
+  queryClient: ReturnType<typeof useQueryClient>,
+  ids: ReadonlySet<string>,
+  state: DeskManualState,
+): Map<string, DeskItemDto> {
+  const previous = new Map<string, DeskItemDto>();
+  queryClient.setQueryData<ListDeskResponse>(deskKeys.all, (current) => {
+    if (current === undefined) return current;
+    return {
+      items: current.items.map((item) => {
+        if (!ids.has(item.session.id)) return item;
+        previous.set(item.session.id, item);
+        const unread = state === "unread";
+        return {
+          ...item,
+          state,
+          stateSource: unread ? "system" : "manual",
+          mark: { ...item.mark, mark: unread ? null : state },
+          session: {
+            ...item.session,
+            readState: { ...(item.session.readState ?? { finishedAt: null, outcome: null }), unread },
+          },
+        };
+      }),
+    };
+  });
+  return previous;
+}
+
+/** 请求失败或部分未写入时把对应卡片恢复成改动前的快照。 */
+function restoreDeskItemsLocally(
+  queryClient: ReturnType<typeof useQueryClient>,
+  previous: ReadonlyMap<string, DeskItemDto>,
+): void {
+  if (previous.size === 0) return;
+  queryClient.setQueryData<ListDeskResponse>(deskKeys.all, (current) =>
+    current === undefined
+      ? current
+      : {
+          items: current.items.map((item) => previous.get(item.session.id) ?? item),
         },
   );
 }

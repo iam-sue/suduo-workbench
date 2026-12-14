@@ -73,7 +73,7 @@ describe("018 目录关联按服务器区分、会话记住所属项目", () => 
         )
         .run();
 
-      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
 
       const refs = new ProjectSessionRefRepository(database);
       expect(refs.getBySessionId("plain-mapped")).toEqual({ sessionId: "plain-mapped", remoteProjectId: "proj-a", createdAt: 5 });
@@ -114,7 +114,7 @@ describe("017 会话语言迁移", () => {
   it("v16 本机库升级后存量会话的语言为 zh-CN（它们都是中文说明建的）", () => {
     const { database } = upgradeFrom(16);
     try {
-      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
       expect(new SessionRepository(database).getById("legacy-session")?.locale).toBe("zh-CN");
     } finally {
       database.close();
@@ -238,7 +238,7 @@ describe("014 会话列表元数据迁移", () => {
           sha: "a".repeat(64),
         });
 
-      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
 
       const row = (id: string) =>
         database
@@ -311,7 +311,7 @@ describe("028 外部条目（需求看板接入 Lark X4）", () => {
           ].join(" "),
         )
         .run();
-      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
+      expect(runMigrations(database, undefined, () => 2).appliedVersions).toEqual([28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
       const draft = database.prepare("SELECT * FROM shared_drafts WHERE id = 'draft-1'").get<Record<string, unknown>>();
       expect(draft).toMatchObject({
         id: "draft-1",
@@ -463,7 +463,7 @@ describe("040_session_reads 迁移（进行中看板与会话完成提醒）", (
     try {
       const all = loadM1Migrations();
       runMigrations(database, all.filter((migration) => migration.version <= 39), () => 1);
-      const result = runMigrations(database, all, () => 2);
+      const result = runMigrations(database, all.filter((migration) => migration.version <= 40), () => 2);
       expect(result.appliedVersions).toEqual([40]);
       expect(result.currentVersion).toBe(40);
 
@@ -476,6 +476,56 @@ describe("040_session_reads 迁移（进行中看板与会话完成提醒）", (
       expect(() =>
         database.prepare("INSERT INTO session_reads (session_id, unread_forced, updated_at) VALUES ('s-3', 2, 1)").run(),
       ).toThrow();
+    } finally {
+      database.close();
+    }
+  });
+});
+
+describe("041_session_mark_active 迁移（进行中看板状态手动管理）", () => {
+  it("从 040 升级到 041：会话与需求组的 blocked 改成 active，备注与时间保留，新约束拒收 blocked", () => {
+    const database = openBetterSqlite3Database(":memory:");
+    try {
+      const all = loadM1Migrations();
+      runMigrations(database, all.filter((migration) => migration.version <= 40), () => 1);
+      const insert = database.prepare(
+        "INSERT INTO session_list_marks (kind, target_id, mark, marked_at, note, note_updated_at, done_cleared_at, updated_at) VALUES (@kind, @targetId, @mark, @markedAt, @note, @noteUpdatedAt, @doneClearedAt, @updatedAt)",
+      );
+      insert.run({ kind: "session", targetId: "s-blocked", mark: "blocked", markedAt: 100, note: "等接口", noteUpdatedAt: 110, doneClearedAt: null, updatedAt: 120 });
+      insert.run({ kind: "requirement", targetId: "req-blocked", mark: "blocked", markedAt: 200, note: "需求备注", noteUpdatedAt: 210, doneClearedAt: null, updatedAt: 220 });
+      insert.run({ kind: "external_item", targetId: "ext-blocked", mark: "blocked", markedAt: 300, note: null, noteUpdatedAt: null, doneClearedAt: null, updatedAt: 320 });
+      insert.run({ kind: "session", targetId: "s-parked", mark: "parked", markedAt: 400, note: null, noteUpdatedAt: null, doneClearedAt: null, updatedAt: 420 });
+      insert.run({ kind: "session", targetId: "s-done", mark: "done", markedAt: 500, note: null, noteUpdatedAt: null, doneClearedAt: null, updatedAt: 520 });
+      insert.run({ kind: "session", targetId: "s-note-only", mark: null, markedAt: null, note: "纯备注", noteUpdatedAt: 610, doneClearedAt: 600, updatedAt: 620 });
+
+      const result = runMigrations(database, all, () => 2);
+      expect(result.appliedVersions).toEqual([41]);
+      expect(result.currentVersion).toBe(41);
+      expect(runMigrations(database, all, () => 3).appliedVersions).toEqual([]);
+
+      const rows = database
+        .prepare("SELECT kind, target_id, mark, marked_at, note, note_updated_at, done_cleared_at, updated_at FROM session_list_marks ORDER BY updated_at ASC")
+        .all<Record<string, unknown>>();
+      expect(rows).toEqual([
+        { kind: "session", target_id: "s-blocked", mark: "active", marked_at: 100, note: "等接口", note_updated_at: 110, done_cleared_at: null, updated_at: 120 },
+        { kind: "requirement", target_id: "req-blocked", mark: "active", marked_at: 200, note: "需求备注", note_updated_at: 210, done_cleared_at: null, updated_at: 220 },
+        { kind: "external_item", target_id: "ext-blocked", mark: "active", marked_at: 300, note: null, note_updated_at: null, done_cleared_at: null, updated_at: 320 },
+        { kind: "session", target_id: "s-parked", mark: "parked", marked_at: 400, note: null, note_updated_at: null, done_cleared_at: null, updated_at: 420 },
+        { kind: "session", target_id: "s-done", mark: "done", marked_at: 500, note: null, note_updated_at: null, done_cleared_at: null, updated_at: 520 },
+        { kind: "session", target_id: "s-note-only", mark: null, marked_at: null, note: "纯备注", note_updated_at: 610, done_cleared_at: 600, updated_at: 620 },
+      ]);
+
+      // 新约束：拒收 blocked，允许 active / parked / done / NULL。
+      expect(() =>
+        database
+          .prepare("INSERT INTO session_list_marks (kind, target_id, mark, updated_at) VALUES ('session', 's-bad', 'blocked', 1)")
+          .run(),
+      ).toThrow();
+      expect(() =>
+        database
+          .prepare("INSERT INTO session_list_marks (kind, target_id, mark, updated_at) VALUES ('session', 's-ok', 'active', 1)")
+          .run(),
+      ).not.toThrow();
     } finally {
       database.close();
     }

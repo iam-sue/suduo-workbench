@@ -1,48 +1,35 @@
-import type { DeskItemDto } from "@suduo/client-contracts";
+import type { DeskItemDto, DeskState } from "@suduo/client-contracts";
 
 /**
- * 「进行中」看板的分列与排序（进行中看板与会话完成提醒 B3、B7、R9）：纯函数，「今天」以浏览器时区为准。
- * - 需要我：整棵树有「需要我」（等你确认、失败、待验收、评审意见）；
- * - 在跑：整棵树有在跑的回合或后台任务；
- * - 完成没看：一轮结束后还没看过（或手动标了未读）；
- * - 今天看过：今天有过动静、看过了、现在空闲；标了「已结束 / 搁置」的不进这一列。
+ * 「进行中」看板的分列与排序（进行中看板状态手动管理 §3）：纯函数，直接按服务端下发的 item.state 分组。
+ * - 上方四列：需要我（needs_me）、在跑（running）、完成没看（unread）、推进中（active）；
+ * - 下方折叠区：搁置（parked）、已结束（done）。
  */
-export const DESK_COLUMNS = ["needs_me", "running", "unread", "seen_today"] as const;
+export const DESK_COLUMNS = ["needs_me", "running", "unread", "active"] as const;
 export type DeskColumn = (typeof DESK_COLUMNS)[number];
 
-export function startOfToday(now: number): number {
-  const date = new Date(now);
-  date.setHours(0, 0, 0, 0);
-  return date.getTime();
-}
+export const DESK_FOLDED_GROUPS = ["parked", "done"] as const;
+export type DeskFoldedGroup = (typeof DESK_FOLDED_GROUPS)[number];
 
 export function lastActivityOf(item: DeskItemDto): number {
   return item.session.lastActivityAt ?? item.session.createdAt;
 }
 
-export function columnOf(item: DeskItemDto, todayStart: number): DeskColumn | null {
-  if (item.needs.length > 0) return "needs_me";
-  if (item.treeRunning) return "running";
-  if (item.session.readState?.unread === true) return "unread";
-  if (item.mark.mark === "done" || item.mark.mark === "parked") return null;
-  return lastActivityOf(item) >= todayStart ? "seen_today" : null;
-}
+export type DeskColumns = Record<DeskState, DeskItemDto[]>;
 
-export type DeskColumns = Record<DeskColumn, DeskItemDto[]>;
-
-export function groupDesk(items: readonly DeskItemDto[], now: number): DeskColumns {
-  const todayStart = startOfToday(now);
-  const columns: DeskColumns = { needs_me: [], running: [], unread: [], seen_today: [] };
+export function groupDesk(items: readonly DeskItemDto[]): DeskColumns {
+  const groups: DeskColumns = { needs_me: [], running: [], unread: [], active: [], parked: [], done: [] };
   for (const item of items) {
-    const column = columnOf(item, todayStart);
-    if (column !== null) columns[column].push(item);
+    groups[item.state].push(item);
   }
-  // 需要我：等得最久的在前；在跑：开始得早的在前；完成没看 / 今天看过：最近的在前。
-  columns.needs_me.sort((a, b) => (a.needs[0]?.createdAt ?? 0) - (b.needs[0]?.createdAt ?? 0) || byId(a, b));
-  columns.running.sort((a, b) => (a.treeRunningSince ?? Infinity) - (b.treeRunningSince ?? Infinity) || byId(a, b));
-  columns.unread.sort((a, b) => finishedOf(b) - finishedOf(a) || byId(a, b));
-  columns.seen_today.sort((a, b) => lastActivityOf(b) - lastActivityOf(a) || byId(a, b));
-  return columns;
+  // 需要我：等得最久的在前；在跑：开始得早的在前；完成没看 / 推进中 / 搁置 / 已结束：最近的在前。
+  groups.needs_me.sort((a, b) => (a.needs[0]?.createdAt ?? 0) - (b.needs[0]?.createdAt ?? 0) || byId(a, b));
+  groups.running.sort((a, b) => (a.treeRunningSince ?? Infinity) - (b.treeRunningSince ?? Infinity) || byId(a, b));
+  groups.unread.sort((a, b) => finishedOf(b) - finishedOf(a) || byId(a, b));
+  groups.active.sort((a, b) => lastActivityOf(b) - lastActivityOf(a) || byId(a, b));
+  groups.parked.sort((a, b) => lastActivityOf(b) - lastActivityOf(a) || byId(a, b));
+  groups.done.sort((a, b) => lastActivityOf(b) - lastActivityOf(a) || byId(a, b));
+  return groups;
 }
 
 function finishedOf(item: DeskItemDto): number {
@@ -54,7 +41,7 @@ function byId(a: DeskItemDto, b: DeskItemDto): number {
 }
 
 /** 侧栏「进行中」的数字：需要我 + 完成没看。 */
-export function deskBadgeCount(columns: DeskColumns): number {
+export function deskBadgeCount(columns: Pick<DeskColumns, "needs_me" | "unread">): number {
   return columns.needs_me.length + columns.unread.length;
 }
 

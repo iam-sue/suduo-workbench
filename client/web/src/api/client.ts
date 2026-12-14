@@ -77,6 +77,8 @@ import type {
   ApprovalDto,
   AttachmentDto,
   AttentionResponse,
+  BatchSetDeskStateRequest,
+  BatchSetDeskStateResponse,
   ListDeskResponse,
   UpdateSessionUnreadRequest,
   CreateSessionRequest,
@@ -639,6 +641,9 @@ export const api = {
     }),
   /** 全部标为已读。 */
   markAllSessionsSeen: () => request<{ sessionIds: string[] }>("/api/v1/desk/seen-all", { method: "POST" }),
+  /** 批量改「进行中」看板卡片状态（active/parked/done 同时记看过；unread 清标记并标未读）。 */
+  setDeskState: (body: BatchSetDeskStateRequest) =>
+    request<BatchSetDeskStateResponse>("/api/v1/desk/state", { method: "POST", body }),
 
   /** 网页推送（只对远程配对设备开放）：获取 VAPID 公钥、登记/更新订阅、关闭推送、测试推送。 */
   pushVapidPublicKey: () => request<PushVapidPublicKeyResponse>("/api/v1/push/vapid-public-key"),
