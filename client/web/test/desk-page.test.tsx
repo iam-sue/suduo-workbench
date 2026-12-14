@@ -222,23 +222,25 @@ describe("进行中看板页面", () => {
     expect(enNode.querySelectorAll('[data-testid="desk-folded-group"]')).toHaveLength(0);
   });
 
-  it("卡片「…」菜单：显示 4 种状态、当前状态打勾（needs_me / running 不打勾）、乐观更新、调 setDeskState、失败恢复", async () => {
+  it("卡片「…」菜单：needs_me / running 隐藏「完成没看」、其余显示 4 种状态；当前状态打勾；乐观更新、调 setDeskState 并刷新 session-marks、失败恢复", async () => {
     const items = [
       makeItem("s-need", "needs_me", { needs: [{ id: "n1", kind: "approval", summary: "确认", createdAt: NOW - 5_000, sessionId: "s-need" }] }),
+      makeItem("s-run", "running"),
       makeItem("s-active", "active"),
     ];
     const node = await mount(items);
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
 
-    // needs_me 卡片：菜单里 4 种状态都不打勾，且有「写备注」、无旧「标为已读/未读」。
+    // needs_me 卡片：隐藏「完成没看」，只显示 3 种状态且都不打勾，有「写备注」、无旧「标为已读/未读」。
     const needCard = node.querySelector('[data-testid="desk-card"][data-session-id="s-need"]');
     await openTriggerMenu(needCard?.querySelector<HTMLButtonElement>('[data-testid="desk-card-menu"]') ?? null);
     const needItems = [...document.querySelectorAll<HTMLElement>('[data-testid="desk-card-state"]')];
-    expect(needItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done", "unread"]);
+    expect(needItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done"]);
     expect(needItems.every((el) => el.getAttribute("data-checked") === null)).toBe(true);
     expect(document.querySelector('[data-testid="desk-card-toggle-read"]')).toBeNull();
     expect(document.querySelector('[data-testid="desk-card-note-edit"]')?.textContent).toContain("写备注");
 
-    // 点击「搁置」：先乐观移到搁置折叠区，再等待 setDeskState 返回。
+    // 点击「搁置」：先乐观移到搁置折叠区，再等待 setDeskState 返回并 invalidate session-marks。
     let resolveState!: (value: { sessionIds: string[] }) => void;
     apiMocks.setDeskState.mockReturnValueOnce(
       new Promise<{ sessionIds: string[] }>((resolve) => {
@@ -255,11 +257,19 @@ describe("进行中看板页面", () => {
     await act(async () => {
       resolveState({ sessionIds: ["s-need"] });
     });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["session-marks"] });
 
-    // 推进中卡片：当前项「推进中」打勾；改成「已结束」但接口失败 -> 恢复回「推进中」并 reportFailure。
+    // running 卡片：同样隐藏「完成没看」。
+    const runCard = node.querySelector('[data-testid="desk-card"][data-session-id="s-run"]');
+    await openTriggerMenu(runCard?.querySelector<HTMLButtonElement>('[data-testid="desk-card-menu"]') ?? null);
+    const runItems = [...document.querySelectorAll<HTMLElement>('[data-testid="desk-card-state"]')];
+    expect(runItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done"]);
+
+    // 推进中卡片：显示 4 种状态（含「完成没看」），当前项「推进中」打勾；改成「已结束」但接口失败 -> 恢复回「推进中」并 reportFailure。
     const activeCard = node.querySelector('[data-testid="desk-card"][data-session-id="s-active"]');
     await openTriggerMenu(activeCard?.querySelector<HTMLButtonElement>('[data-testid="desk-card-menu"]') ?? null);
     const activeItems = [...document.querySelectorAll<HTMLElement>('[data-testid="desk-card-state"]')];
+    expect(activeItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done", "unread"]);
     expect(activeItems.find((el) => el.getAttribute("data-state") === "active")?.getAttribute("data-checked")).toBe("true");
     expect(activeItems.filter((el) => el.getAttribute("data-checked") === "true")).toHaveLength(1);
 
@@ -358,5 +368,49 @@ describe("进行中看板页面", () => {
     expect(cardsInColumn(node, "unread")).toEqual(["s2"]);
     expect(node.querySelector('[data-testid="desk-folded-group"][data-group="parked"]')).toBeNull();
     expect(failureMocks.reportFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("E & C：批量菜单全选 needs_me/running 时隐藏「完成没看」；混选时允许并按服务端返回保留被跳过项且刷新 session-marks", async () => {
+    const items = [
+      makeItem("s-need", "needs_me", { needs: [{ id: "n1", kind: "approval", summary: "确认", createdAt: NOW - 5_000, sessionId: "s-need" }] }),
+      makeItem("s-run", "running"),
+      makeItem("s-active", "active"),
+    ];
+    const node = await mount(items);
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    await act(async () => {
+      node.querySelector<HTMLButtonElement>('[data-testid="desk-select-toggle"]')?.click();
+    });
+    await act(async () => {
+      node.querySelector<HTMLElement>('[data-testid="desk-card"][data-session-id="s-need"]')?.click();
+      node.querySelector<HTMLElement>('[data-testid="desk-card"][data-session-id="s-run"]')?.click();
+    });
+
+    // 全是 needs_me / running：批量菜单隐藏「完成没看」。
+    await openTriggerMenu(node.querySelector<HTMLButtonElement>('[data-testid="desk-batch-apply"]'));
+    let batchItems = [...document.querySelectorAll<HTMLElement>('[data-testid="desk-card-state"]')];
+    expect(batchItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done"]);
+
+    // 再多选一张 active：批量菜单出现「完成没看」；服务端跳过 s-need / s-run 只返回 s-active。
+    await act(async () => {
+      node.querySelector<HTMLElement>('[data-testid="desk-card"][data-session-id="s-active"]')?.click();
+    });
+    await openTriggerMenu(node.querySelector<HTMLButtonElement>('[data-testid="desk-batch-apply"]'));
+    batchItems = [...document.querySelectorAll<HTMLElement>('[data-testid="desk-card-state"]')];
+    expect(batchItems.map((el) => el.getAttribute("data-state"))).toEqual(["active", "parked", "done", "unread"]);
+
+    apiMocks.setDeskState.mockResolvedValueOnce({ sessionIds: ["s-active"] });
+    const unreadItem = batchItems.find((el) => el.getAttribute("data-state") === "unread")!;
+    await act(async () => {
+      unreadItem.click();
+    });
+
+    expect(apiMocks.setDeskState).toHaveBeenCalledWith({ sessionIds: ["s-need", "s-run", "s-active"], state: "unread" });
+    expect(cardsInColumn(node, "needs_me")).toEqual(["s-need"]);
+    expect(cardsInColumn(node, "running")).toEqual(["s-run"]);
+    expect(cardsInColumn(node, "unread")).toEqual(["s-active"]);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["session-marks"] });
+    expect(messageMocks.showMessage).toHaveBeenCalledWith("已把 1 个会话改成「完成没看」", "success");
   });
 });

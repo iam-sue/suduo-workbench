@@ -34,14 +34,14 @@ export interface DeskServiceDependencies {
   events: Pick<EventRepository, "listRunStatusEventsForSessions">;
   reads: Pick<SessionReadRepository, "unreadIds" | "deskRootOf" | "foldedTree">;
   attention: Pick<AttentionService, "list">;
-  marks: Pick<SessionMarkRepository, "list">;
+  marks: Pick<SessionMarkRepository, "list" | "setSessionMark">;
   requirementStatus?: DeskRequirementStatusSource;
   now?: () => number;
 }
 
 /**
  * 「进行中」看板的数据（进行中看板状态手动管理 §10）：看板会话 = 委派 / 评审子会话收进上级。
- * 由本机服务按规则算好每张卡片的 state 与 stateSource（manual / system）；只读。
+ * 由本机服务按规则算好每张卡片的 state 与 stateSource（manual / system）；需求完成触发时落地为 done 标记。
  */
 export class DeskService {
   constructor(private readonly deps: DeskServiceDependencies) {}
@@ -102,7 +102,7 @@ export class DeskService {
     needs: readonly DeskNeedDto[],
     locale: Locale,
     now: number,
-    marks: ReadonlyMap<string, SessionMarkDto>,
+    marks: Map<string, SessionMarkDto>,
   ): DeskItemDto[] {
     const entries = this.deps.list.listActiveByIds(roots);
     if (entries.length === 0) return [];
@@ -139,21 +139,34 @@ export class DeskService {
           treeRunningSince = status.runningSince;
         }
       }
-      const markRecord = marks.get(session.id);
-      const note = markRecord?.note ?? null;
-      const lines = note === null ? [] : note.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      let markRecord = marks.get(session.id);
+      const lastActivityAt = session.lastActivityAt ?? session.createdAt;
       const itemNeeds = (needsByRoot.get(session.id) ?? []).sort((a, b) => a.createdAt - b.createdAt);
       const requirement = session.requirement === null ? undefined : requirementStatuses.get(session.requirement.remoteRequirementId);
-      const { state, stateSource } = computeDeskState({
-        mark: markRecord?.mark ?? null,
-        markedAt: markRecord?.markedAt ?? null,
-        needsCount: itemNeeds.length,
-        treeRunning,
-        unread: session.readState?.unread === true,
-        lastActivityAt: session.lastActivityAt ?? session.createdAt,
-        requirement,
-        now,
-      });
+      const requirementBaseline = markRecord?.mark != null ? (markRecord.markedAt ?? 0) : lastActivityAt;
+      let landedDoneByRequirement = false;
+      if (
+        markRecord?.mark !== "done" &&
+        requirement?.status === "completed" &&
+        requirement.updatedAt > requirementBaseline
+      ) {
+        markRecord = this.deps.marks.setSessionMark(session.id, "done", now);
+        marks.set(session.id, markRecord);
+        landedDoneByRequirement = true;
+      }
+      const note = markRecord?.note ?? null;
+      const lines = note === null ? [] : note.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      const { state, stateSource } = landedDoneByRequirement
+        ? { state: "done" as const, stateSource: "system" as const }
+        : computeDeskState({
+            mark: markRecord?.mark ?? null,
+            markedAt: markRecord?.markedAt ?? null,
+            needsCount: itemNeeds.length,
+            treeRunning,
+            unread: session.readState?.unread === true,
+            lastActivityAt,
+            now,
+          });
       return {
         session,
         treeRunning,
@@ -187,14 +200,10 @@ function computeDeskState(input: {
   treeRunning: boolean;
   unread: boolean;
   lastActivityAt: number;
-  requirement: DeskRequirementStatus | undefined;
   now: number;
 }): { state: DeskState; stateSource: "manual" | "system" } {
-  const { mark, markedAt, needsCount, treeRunning, unread, lastActivityAt, requirement, now } = input;
+  const { mark, markedAt, needsCount, treeRunning, unread, lastActivityAt, now } = input;
   if (mark !== null) {
-    if (requirement?.status === "completed" && requirement.updatedAt > (markedAt ?? 0)) {
-      return { state: "done", stateSource: "system" };
-    }
     // 手动标的「推进中」也一样：放了 7 天没有任何动静就归到搁置（§4 时间这一条来源）。
     if (mark === "active" && Math.max(lastActivityAt, markedAt ?? 0) < now - AUTO_PARK_MS) {
       return { state: "parked", stateSource: "system" };
@@ -204,9 +213,6 @@ function computeDeskState(input: {
   if (needsCount > 0) return { state: "needs_me", stateSource: "system" };
   if (treeRunning) return { state: "running", stateSource: "system" };
   if (unread) return { state: "unread", stateSource: "system" };
-  if (requirement?.status === "completed" && requirement.updatedAt > lastActivityAt) {
-    return { state: "done", stateSource: "system" };
-  }
   const latestTouch = markedAt === null ? lastActivityAt : Math.max(lastActivityAt, markedAt);
   if (latestTouch < now - AUTO_PARK_MS) {
     return { state: "parked", stateSource: "system" };

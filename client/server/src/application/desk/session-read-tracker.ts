@@ -23,7 +23,7 @@ export interface SessionReadTrackerDependencies {
   reads: Pick<SessionReadRepository, "deskRootOf" | "foldedTree" | "recordFinished">;
   events: Pick<EventRepository, "listRunStatusEventsForSessions">;
   sessions: Pick<SessionRepository, "getById">;
-  marks: Pick<SessionMarkRepository, "clearSessionMark">;
+  marks: Pick<SessionMarkRepository, "clearSessionMarkIfBefore">;
   hub: Pick<DeskHub, "publish">;
 }
 
@@ -50,7 +50,7 @@ export class SessionReadTracker {
       const parent = this.deps.sessions.getById(parentSessionId);
       if (parent === null || parent.kind === "room_task") return;
       const root = this.deps.reads.deskRootOf(parentSessionId);
-      this.deps.marks.clearSessionMark(root);
+      this.deps.marks.clearSessionMarkIfBefore(root, occurredAt(dto.finishedAt, dto.updatedAt, event.ts));
       this.deps.hub.publish({ type: "changed", sessionId: root });
       return;
     }
@@ -64,7 +64,7 @@ export class SessionReadTracker {
       const target = this.deps.sessions.getById(targetSessionId);
       if (target === null || target.kind === "room_task") return;
       const root = this.deps.reads.deskRootOf(targetSessionId);
-      this.deps.marks.clearSessionMark(root);
+      this.deps.marks.clearSessionMarkIfBefore(root, occurredAt(dto.finishedAt, dto.updatedAt, event.ts));
       this.deps.hub.publish({ type: "changed", sessionId: root });
       return;
     }
@@ -73,12 +73,12 @@ export class SessionReadTracker {
     if (session === null || session.kind === "room_task") return;
     const root = this.deps.reads.deskRootOf(event.sessionId);
     if (event.type === "turn.started") {
-      this.deps.marks.clearSessionMark(root);
+      this.deps.marks.clearSessionMarkIfBefore(root, event.ts);
     } else if (event.type === "turn.completed" || event.type === "turn.start-failed") {
       const status = event.type === "turn.start-failed" ? "failed" : turnStatusOf(event.payload);
       if (status !== "interrupted") {
         const failed = status === "failed";
-        if (failed) this.deps.marks.clearSessionMark(root);
+        if (failed) this.deps.marks.clearSessionMarkIfBefore(root, event.ts);
         if (failed && event.sessionId === root) {
           this.finish(root, "failed", event);
         } else if (this.treeIdle(root)) {
@@ -87,7 +87,7 @@ export class SessionReadTracker {
         }
       }
     } else if (event.type === "approval.requested") {
-      this.deps.marks.clearSessionMark(root);
+      this.deps.marks.clearSessionMarkIfBefore(root, event.ts);
       this.deps.hub.publish({ type: "changed", sessionId: root });
       this.deps.hub.publish({ type: "alert", sessionId: root, sourceSessionId: event.sessionId, kind: "approval", key: `approval:${String(event.seq)}`, at: event.ts });
       return;
@@ -96,7 +96,7 @@ export class SessionReadTracker {
   }
 
   private finish(root: string, outcome: SessionFinishOutcome, event: EventEnvelope<string, JsonValue>): void {
-    this.deps.marks.clearSessionMark(root);
+    this.deps.marks.clearSessionMarkIfBefore(root, event.ts);
     this.deps.reads.recordFinished(root, outcome, event.seq, event.ts);
     // 先推单项再推提醒：路由在推提醒前会先把攒着的单项发出去，前端收到提醒时看板数据已是新的。
     this.deps.hub.publish({ type: "changed", sessionId: root });
@@ -112,6 +112,12 @@ export class SessionReadTracker {
     }
     return true;
   }
+}
+
+function occurredAt(finishedAt: unknown, updatedAt: unknown, fallback: number): number {
+  if (typeof finishedAt === "number" && Number.isFinite(finishedAt)) return finishedAt;
+  if (typeof updatedAt === "number" && Number.isFinite(updatedAt)) return updatedAt;
+  return fallback;
 }
 
 function turnStatusOf(payload: JsonValue): string | null {

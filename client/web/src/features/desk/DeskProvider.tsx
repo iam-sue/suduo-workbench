@@ -8,7 +8,7 @@ import { desktopBridge } from "../../desktop/bridge.js";
 import { useT } from "../../i18n/provider.js";
 import { attentionQuery } from "../attention/queries.js";
 import { NOTIFY_BADGE_KEY, useNotifySwitch } from "../settings/notify-preference.js";
-import { applyDeskItem, groupDesk, removeDeskItem, type DeskColumns } from "./model.js";
+import { appBadgeCount, applyDeskItem, groupDesk, removeDeskItem, type DeskColumns } from "./model.js";
 import { handleAlert, installTitleRestore } from "./notifier.js";
 import { deskStreamState, subscribeDeskFrames, subscribeDeskState, type DeskStreamState } from "./stream.js";
 
@@ -43,7 +43,7 @@ const LIST_REFRESH_DELAY_MS = 1_000;
 
 /**
  * 挂在应用外壳上：一条看板流（stream.ts），把帧并进看板查询、按状态发提醒、同步 App 图标角标。
- * 角标 = 「需要我」汇总数 + 完成没看（不在「需要我」里的）；桌面应用走外壳，浏览器走 Badging API。
+ * 角标 = 看板「需要我」列 + 「完成没看」列 + 不属于会话卡片的「需要我」项数；桌面应用走外壳，浏览器走 Badging API。
  */
 export function DeskProvider() {
   const queryClient = useQueryClient();
@@ -105,15 +105,15 @@ export function DeskProvider() {
   const { columns } = useDesk();
   const attention = useQuery(attentionQuery);
   const badgeOn = useNotifySwitch(NOTIFY_BADGE_KEY);
-  const attentionCount = attention.data?.count;
-  const unreadCount = columns?.unread.length;
+  const hasData = columns !== undefined || attention.data !== undefined;
+  const badgeCount = hasData ? appBadgeCount(columns, attention.data?.items) : undefined;
   useEffect(() => {
-    if (attentionCount === undefined && unreadCount === undefined) return;
-    const count = badgeOn ? (attentionCount ?? 0) + (unreadCount ?? 0) : 0;
+    if (badgeCount === undefined) return;
+    const count = badgeOn ? badgeCount : 0;
     const bridge = desktopBridge();
     if (bridge?.setBadgeCount !== undefined) bridge.setBadgeCount(count);
     else syncAppBadge(count);
-  }, [attentionCount, unreadCount, badgeOn]);
+  }, [badgeCount, badgeOn]);
 
   return null;
 }

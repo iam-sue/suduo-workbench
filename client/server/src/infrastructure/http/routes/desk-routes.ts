@@ -19,7 +19,7 @@ import type { SessionReadRepository } from "../../db/repositories/session-read-r
 export interface DeskRouteDependencies {
   desk: Pick<DeskService, "list" | "item">;
   reads: Pick<SessionReadRepository, "deskRootOf" | "markSeen" | "setUnread" | "markAllSeen">;
-  marks: Pick<SessionMarkRepository, "update" | "clearSessionMark">;
+  marks: Pick<SessionMarkRepository, "setSessionMark" | "clearSessionMark">;
   hub: Pick<DeskHub, "publish" | "subscribe">;
   activity?: { retainStream(): () => void };
   sseHeartbeatMs?: number;
@@ -88,10 +88,14 @@ export function registerDeskRoutes(server: FastifyInstance, dependencies: DeskRo
       seen.add(root);
       try {
         if (state === "unread") {
+          const current = desk.item(root, request.locale);
+          if (current !== null && (current.state === "needs_me" || current.state === "running")) {
+            continue;
+          }
           marks.clearSessionMark(root);
           reads.setUnread(root, true);
         } else {
-          marks.update("session", root, { mark: state });
+          marks.setSessionMark(root, state);
           reads.markSeen(root);
         }
         hub.publish({ type: "changed", sessionId: root });

@@ -47,10 +47,11 @@ import { cn } from "@/lib/utils";
 import { readNotifyPermission, useNotifyState } from "../settings/notify-preference.js";
 import { SessionStatusDot } from "../sessions/SessionStatusDot.js";
 import { MarkCard, SessionCardContent, type MarkCardHandle } from "../sessions/SessionMarkCard.js";
-import { useSessionMarks } from "../sessions/session-marks.js";
+import { sessionMarkKeys, useSessionMarks } from "../sessions/session-marks.js";
 import { formatElapsed } from "../sessions/stream/describe.js";
 import { deskKeys, useDesk } from "./DeskProvider.js";
 import {
+  canManuallyMarkUnread,
   DESK_COLUMNS,
   DESK_FOLDED_GROUPS,
   filterByProject,
@@ -90,10 +91,17 @@ export function DeskPage() {
   );
   const columns = useMemo(() => (visible === undefined ? undefined : groupDesk(visible)), [visible]);
 
-  const visibleIdSet = useMemo(() => new Set((visible ?? []).map((item) => item.session.id)), [visible]);
+  const visibleById = useMemo(() => new Map((visible ?? []).map((item) => [item.session.id, item])), [visible]);
   const activeSelectedIds = useMemo(
-    () => [...selectedIds].filter((id) => visibleIdSet.has(id)),
-    [selectedIds, visibleIdSet],
+    () => [...selectedIds].filter((id) => visibleById.has(id)),
+    [selectedIds, visibleById],
+  );
+  const canBatchUnread = useMemo(
+    () => activeSelectedIds.some((id) => {
+      const item = visibleById.get(id);
+      return item !== undefined && canManuallyMarkUnread(item.state);
+    }),
+    [activeSelectedIds, visibleById],
   );
 
   const nameOf = (mark: SessionMarkDto) =>
@@ -115,7 +123,11 @@ export function DeskPage() {
   const setCardState = async (sessionId: string, state: DeskManualState) => {
     const previous = applyDeskStateLocally(queryClient, new Set([sessionId]), state);
     try {
-      await api.setDeskState({ sessionIds: [sessionId], state });
+      const result = await api.setDeskState({ sessionIds: [sessionId], state });
+      if (result !== undefined && !result.sessionIds.includes(sessionId)) {
+        restoreDeskItemsLocally(queryClient, previous);
+      }
+      void queryClient.invalidateQueries({ queryKey: sessionMarkKeys.list });
     } catch (cause) {
       restoreDeskItemsLocally(queryClient, previous);
       reportFailure(cause, { surface: "action", title: text.card.stateFailed });
@@ -145,7 +157,13 @@ export function DeskPage() {
     const ids = activeSelectedIds;
     if (ids.length === 0 || batchBusy) return;
     setBatchBusy(true);
-    const previous = applyDeskStateLocally(queryClient, new Set(ids), state);
+    const optimisticIds = state === "unread"
+      ? ids.filter((id) => {
+          const item = visibleById.get(id);
+          return item === undefined || canManuallyMarkUnread(item.state);
+        })
+      : ids;
+    const previous = applyDeskStateLocally(queryClient, new Set(optimisticIds), state);
     try {
       const { sessionIds } = await api.setDeskState({ sessionIds: ids, state });
       const updated = new Set(sessionIds);
@@ -154,9 +172,12 @@ export function DeskPage() {
         if (!updated.has(id)) skipped.set(id, entry);
       }
       restoreDeskItemsLocally(queryClient, skipped);
+      void queryClient.invalidateQueries({ queryKey: sessionMarkKeys.list });
       setSelecting(false);
       setSelectedIds(new Set());
-      showMessage(text.batch.done(sessionIds.length, text.states[state]), "success");
+      if (sessionIds.length > 0) {
+        showMessage(text.batch.done(sessionIds.length, text.states[state]), "success");
+      }
     } catch (cause) {
       restoreDeskItemsLocally(queryClient, previous);
       reportFailure(cause, { surface: "action", title: text.batch.failed });
@@ -198,7 +219,7 @@ export function DeskPage() {
                   </Button>
                 </AdaptiveMenuTrigger>
                 <AdaptiveMenuContent align="end" className="w-44" title={text.batch.applyTitle}>
-                  {DESK_MANUAL_STATES.map((targetState) => (
+                  {DESK_MANUAL_STATES.filter((targetState) => targetState !== "unread" || canBatchUnread).map((targetState) => (
                     <AdaptiveMenuItem
                       key={targetState}
                       onSelect={() => void applyBatchState(targetState)}
@@ -576,7 +597,7 @@ function DeskCard({
         <AdaptiveMenuContent align="end" className="w-44" title={title} {...handle?.menuContentProps}>
           <AdaptiveMenuItem onSelect={open}>{text.card.open}</AdaptiveMenuItem>
           <AdaptiveMenuSeparator />
-          {DESK_MANUAL_STATES.map((targetState) => {
+          {DESK_MANUAL_STATES.filter((targetState) => targetState !== "unread" || canManuallyMarkUnread(item.state)).map((targetState) => {
             const current = item.state === targetState;
             return (
               <AdaptiveMenuItem

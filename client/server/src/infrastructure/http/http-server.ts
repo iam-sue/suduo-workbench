@@ -580,6 +580,7 @@ export function buildHttpServer(
       ...(dependencies.sessionPins === undefined ? {} : { pins: dependencies.sessionPins }),
       ...(dependencies.sessionListOrder === undefined ? {} : { order: dependencies.sessionListOrder }),
       ...(dependencies.sessionMarks === undefined ? {} : { marks: dependencies.sessionMarks }),
+      ...(dependencies.desk === undefined ? {} : { desk: { hub: dependencies.desk.hub, reads: dependencies.desk.reads } }),
     });
   }
   if (dependencies.projectMemory) {

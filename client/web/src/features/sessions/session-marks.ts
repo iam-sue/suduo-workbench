@@ -15,6 +15,8 @@ import { useT } from "../../i18n/provider.js";
 import { showMessage } from "../../ui/message.js";
 import { freshDoneClears, pinKey, sessionMarkKeys, sessionMarksQuery, toSessionMarks } from "./session-list.js";
 
+export { sessionMarkKeys };
+
 /**
  * 已经提示过的「已完成被自动取消」（会话列表标记与备注卡片 4.7）：同一次只提示一回，换页面、整页刷新回来也不重复（复核 L1）。
  * 记在浏览器里，只留最近的一些（键里带取消时间，过了提示窗口的用不着）。

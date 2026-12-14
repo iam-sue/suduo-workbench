@@ -104,6 +104,29 @@ export class SessionMarkRepository implements SessionMarkActivity {
   }
 
   /**
+   * 看板设会话标记（进行中看板状态手动管理 §5 / 评审修复 A、F）：
+   * 即使 mark 值与当前相同也总是刷新 marked_at = now，备注不动、done_cleared_at 置空。
+   */
+  setSessionMark(sessionId: string, mark: SessionMarkValue, now = Date.now()): SessionMarkDto {
+    return this.database.transaction((): SessionMarkDto => {
+      const current = this.get("session", sessionId);
+      const note = current?.note ?? null;
+      const noteUpdatedAt = current?.noteUpdatedAt ?? null;
+      this.database
+        .prepare(
+          [
+            "INSERT INTO session_list_marks (kind, target_id, mark, marked_at, note, note_updated_at, done_cleared_at, updated_at)",
+            "VALUES ('session', @sessionId, @mark, @now, @note, @noteUpdatedAt, NULL, @now)",
+            "ON CONFLICT (kind, target_id) DO UPDATE SET mark = excluded.mark, marked_at = excluded.marked_at,",
+            "done_cleared_at = NULL, updated_at = excluded.updated_at",
+          ].join(" "),
+        )
+        .run({ sessionId, mark, note, noteUpdatedAt, now });
+      return { kind: "session", targetId: sessionId, mark, markedAt: now, note, noteUpdatedAt, doneClearedAt: null };
+    })();
+  }
+
+  /**
    * 看板会话有新变动时清掉会话自己的标记（进行中看板状态手动管理 §4 / §10）：
    * mark、marked_at 置 NULL，备注不动；行里没别的内容时按仓库现有做法删行。
    */
@@ -111,18 +134,35 @@ export class SessionMarkRepository implements SessionMarkActivity {
     this.database.transaction(() => {
       const current = this.get("session", sessionId);
       if (current === null || current.mark === null) return;
-      if (current.note === null && current.doneClearedAt === null) {
-        this.database
-          .prepare("DELETE FROM session_list_marks WHERE kind = 'session' AND target_id = @sessionId")
-          .run({ sessionId });
-        return;
-      }
-      this.database
-        .prepare(
-          "UPDATE session_list_marks SET mark = NULL, marked_at = NULL, updated_at = @now WHERE kind = 'session' AND target_id = @sessionId",
-        )
-        .run({ sessionId, now });
+      this.clearSessionMarkRow(sessionId, current, now);
     })();
+  }
+
+  /**
+   * 仅当会话已有标记且 marked_at < at 时清掉标记（评审修复 B）：
+   * 防止旧的委派 / 评审 / 回合事件重发时误清之后手动打上的标记；没标记什么都不做。
+   */
+  clearSessionMarkIfBefore(sessionId: string, at: number, now = Date.now()): void {
+    this.database.transaction(() => {
+      const current = this.get("session", sessionId);
+      if (current === null || current.mark === null) return;
+      if (current.markedAt !== null && current.markedAt >= at) return;
+      this.clearSessionMarkRow(sessionId, current, now);
+    })();
+  }
+
+  private clearSessionMarkRow(sessionId: string, current: SessionMarkDto, now: number): void {
+    if (current.note === null && current.doneClearedAt === null) {
+      this.database
+        .prepare("DELETE FROM session_list_marks WHERE kind = 'session' AND target_id = @sessionId")
+        .run({ sessionId });
+      return;
+    }
+    this.database
+      .prepare(
+        "UPDATE session_list_marks SET mark = NULL, marked_at = NULL, updated_at = @now WHERE kind = 'session' AND target_id = @sessionId",
+      )
+      .run({ sessionId, now });
   }
 
   /** 会话删除后（R12）：它自己的标记与备注一起删。需求组的留着（以后在这条需求下再开会话还看得到）。 */

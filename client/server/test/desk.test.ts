@@ -27,6 +27,7 @@ import { SessionReadRepository } from "../src/infrastructure/db/repositories/ses
 import { SessionRepository } from "../src/infrastructure/db/repositories/session-repository.js";
 import { SessionThreadRepository } from "../src/infrastructure/db/repositories/session-thread-repository.js";
 import { registerDeskRoutes } from "../src/infrastructure/http/routes/desk-routes.js";
+import { registerSessionListRoutes } from "../src/infrastructure/http/routes/session-list-routes.js";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -461,9 +462,9 @@ describe("看板接口与状态流", () => {
 
     // 逐个写不做全成全败：中间某一条写失败时其余照常生效，只返回实际改了的 id。
     const partial = await serve(h, {
-      update: (kind, targetId, change) => {
-        if (targetId === "s2") throw new Error("disk full");
-        return h.marks.update(kind, targetId, change);
+      setSessionMark: (sessionId, mark, now) => {
+        if (sessionId === "s2") throw new Error("disk full");
+        return h.marks.setSessionMark(sessionId, mark, now);
       },
       clearSessionMark: (sessionId) => h.marks.clearSessionMark(sessionId),
     });
@@ -479,6 +480,119 @@ describe("看板接口与状态流", () => {
       expect(h.marks.get("session", "s3")?.mark).toBe("done");
     } finally {
       await partial.server.close();
+    }
+  });
+
+  it("A：看板接口重复设同一状态刷新 marked_at，被 7 天自动搁置或需求完成盖过的卡片能改回推进中", async () => {
+    const now = Date.now();
+    const h = createHarness(now);
+    h.createSession("s-7d", undefined, now - 20 * DAY_MS);
+    h.marks.update("session", "s-7d", { mark: "active", note: "还在跟进" }, now - 8 * DAY_MS);
+    expect(h.desk.item("s-7d", "zh-CN")).toMatchObject({ state: "parked", stateSource: "system" });
+
+    h.createSession("s-req", undefined, now - 10_000);
+    h.linkRequirement("s-req", "req-done");
+    h.marks.update("session", "s-req", { mark: "active", note: "再补测" }, now - 8_000);
+    h.setRequirements({ "req-done": { status: "completed", updatedAt: now - 5_000 } });
+    expect(h.desk.item("s-req", "zh-CN")).toMatchObject({ state: "done", stateSource: "system" });
+
+    const { server } = await serve(h);
+    try {
+      const res = await server.inject({
+        method: "POST",
+        url: "/api/v1/desk/state",
+        payload: { sessionIds: ["s-7d", "s-req"], state: "active" },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sessionIds: ["s-7d", "s-req"] });
+
+      expect(h.marks.get("session", "s-7d")).toMatchObject({ mark: "active", note: "还在跟进" });
+      expect(h.marks.get("session", "s-7d")!.markedAt!).toBeGreaterThanOrEqual(now);
+      expect(h.desk.item("s-7d", "zh-CN")).toMatchObject({ state: "active", stateSource: "manual" });
+
+      expect(h.marks.get("session", "s-req")).toMatchObject({ mark: "active", note: "再补测" });
+      expect(h.marks.get("session", "s-req")!.markedAt!).toBeGreaterThanOrEqual(now);
+      expect(h.desk.item("s-req", "zh-CN")).toMatchObject({ state: "active", stateSource: "manual" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("E：POST /api/v1/desk/state 设 unread 时跳过当前为 needs_me 或 running 的卡片", async () => {
+    const h = createHarness(50_000);
+    h.createSession("s-need", undefined, 10_000);
+    const running = h.createSession("s-run", undefined, 10_000);
+    h.createSession("s-active", undefined, 10_000);
+    h.createSession("s-parked", undefined, 10_000);
+    h.marks.update("session", "s-parked", { mark: "parked", note: "留备注" }, 20_000);
+    h.turn(running, "turn.started", null, 30_000);
+    h.setAttention([
+      { id: "ap:1", kind: "approval", title: "t", summary: "确认", url: "/sessions/s-need", createdAt: 30_000, sessionId: "s-need", directAction: "approve" },
+    ]);
+    expect(h.desk.item("s-need", "zh-CN")?.state).toBe("needs_me");
+    expect(h.desk.item("s-run", "zh-CN")?.state).toBe("running");
+
+    const { server } = await serve(h);
+    try {
+      h.signals.length = 0;
+      const res = await server.inject({
+        method: "POST",
+        url: "/api/v1/desk/state",
+        payload: { sessionIds: ["s-need", "s-run", "s-active", "s-parked"], state: "unread" },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sessionIds: ["s-active", "s-parked"] });
+      expect(h.reads.get("s-need")).toBeNull();
+      expect(h.reads.get("s-run")).toBeNull();
+      expect(h.reads.get("s-active")?.unread).toBe(true);
+      expect(h.reads.get("s-parked")?.unread).toBe(true);
+      expect(h.marks.get("session", "s-parked")).toMatchObject({ mark: null, note: "留备注" });
+      expect(h.signals.filter((s) => s.type === "changed").map((s) => s.sessionId)).toEqual(["s-active", "s-parked"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("C：会话列表 PUT /api/v1/session-marks 改会话标记后通知 DeskHub（子会话归根；需求组不发）", async () => {
+    const h = createHarness();
+    h.createSession("lead");
+    h.createSession("worker", { parent: "lead", relation: "delegate" });
+    const server = Fastify();
+    server.decorateRequest("locale", "zh-CN");
+    registerSessionListRoutes(server, {
+      sessionList: h.sessionList,
+      marks: h.marks,
+      desk: { hub: h.hub, reads: h.reads },
+    });
+    try {
+      h.signals.length = 0;
+      const r1 = await server.inject({
+        method: "PUT",
+        url: "/api/v1/session-marks/session/lead",
+        payload: { mark: "parked" },
+      });
+      expect(r1.statusCode).toBe(200);
+      expect(h.signals).toEqual([{ type: "changed", sessionId: "lead" }]);
+
+      h.signals.length = 0;
+      const r2 = await server.inject({
+        method: "PUT",
+        url: "/api/v1/session-marks/session/worker",
+        payload: { note: "备注" },
+      });
+      expect(r2.statusCode).toBe(200);
+      expect(h.signals).toEqual([{ type: "changed", sessionId: "lead" }]);
+
+      h.signals.length = 0;
+      const r3 = await server.inject({
+        method: "PUT",
+        url: "/api/v1/session-marks/requirement/req-1",
+        payload: { mark: "done" },
+      });
+      expect(r3.statusCode).toBe(200);
+      expect(h.signals).toEqual([]);
+    } finally {
+      await server.close();
     }
   });
 });
@@ -562,33 +676,118 @@ describe("卡片状态计算与会话变动清标记（进行中看板状态手�
     expect(h.marks.get("session", "lead")?.mark).toBeNull();
   });
 
-  it("需求 completed 且 updatedAt 晚于标记（或晚于最后动静）→ done（system）；反之以更晚的一方为准", () => {
+  it("B：重发旧 delegation.updated / review.updated 不清掉之后手动打的标记；标记之后的新变动照常清", () => {
+    const h = createHarness(100_000);
+    const lead = h.createSession("lead");
+    const worker = h.createSession("worker", { parent: "lead", relation: "delegate" });
+
+    // 1) 委派在 10_000 完成，用户在 20_000 手动标 parked，30_000 重发同一委派（delivered=true, updatedAt=30_000 但 finishedAt=10_000）→ 仍是 parked。
+    h.emit(
+      worker,
+      "delegation.updated",
+      { id: "d-old", status: "completed", verdict: null, parentSessionId: "worker", finishedAt: 10_000, updatedAt: 10_000 },
+      10_000,
+    );
+    h.marks.update("session", "lead", { mark: "parked" }, 20_000);
+    h.emit(
+      worker,
+      "delegation.updated",
+      { id: "d-old", status: "completed", verdict: null, delivered: true, parentSessionId: "worker", finishedAt: 10_000, updatedAt: 30_000 },
+      30_000,
+    );
+    expect(h.marks.get("session", "lead")?.mark).toBe("parked");
+    expect(h.desk.item("lead", "zh-CN")).toMatchObject({ state: "parked", stateSource: "manual" });
+
+    // 标记之后发生的新委派（finishedAt=35_000 > 20_000）→ 清掉标记。
+    h.emit(
+      worker,
+      "delegation.updated",
+      { id: "d-new", status: "completed", verdict: null, parentSessionId: "worker", finishedAt: 35_000, updatedAt: 35_000 },
+      35_000,
+    );
+    expect(h.marks.get("session", "lead")).toBeNull();
+
+    // 2) 评审在 40_000 提交带意见，用户在 50_000 手动标 parked，60_000 重发同一评审（finishedAt=40_000, updatedAt=60_000）→ 仍是 parked。
+    h.emit(
+      worker,
+      "review.updated",
+      { id: "r-old", status: "submitted", targetSessionId: "worker", findings: [{ id: "f1" }], appliedFindingIds: [], finishedAt: 40_000, updatedAt: 40_000 },
+      40_000,
+    );
+    h.marks.update("session", "lead", { mark: "parked" }, 50_000);
+    h.emit(
+      worker,
+      "review.updated",
+      { id: "r-old", status: "submitted", targetSessionId: "worker", findings: [{ id: "f1" }], appliedFindingIds: [], finishedAt: 40_000, updatedAt: 60_000 },
+      60_000,
+    );
+    expect(h.marks.get("session", "lead")?.mark).toBe("parked");
+
+    // 评审没有 finishedAt 时退用 updatedAt：早于标记不清，晚于标记清。
+    h.emit(
+      worker,
+      "review.updated",
+      { id: "r-no-fin-old", status: "submitted", targetSessionId: "worker", findings: [{ id: "f1" }], appliedFindingIds: [], finishedAt: null, updatedAt: 45_000 },
+      62_000,
+    );
+    expect(h.marks.get("session", "lead")?.mark).toBe("parked");
+    h.emit(
+      worker,
+      "review.updated",
+      { id: "r-no-fin-new", status: "submitted", targetSessionId: "worker", findings: [{ id: "f1" }], appliedFindingIds: [], finishedAt: null, updatedAt: 65_000 },
+      65_000,
+    );
+    expect(h.marks.get("session", "lead")).toBeNull();
+
+    // 3) 旧 ts 的 turn.started / approval.requested 不清之后打的标记；新 ts 照常清。
+    h.marks.update("session", "lead", { mark: "done" }, 70_000);
+    h.emit(lead, "approval.requested", { approvalId: "ap-old", kind: "command" }, 69_000);
+    expect(h.marks.get("session", "lead")?.mark).toBe("done");
+    h.turn(lead, "turn.started", null, 75_000);
+    expect(h.marks.get("session", "lead")).toBeNull();
+  });
+
+  it("F：需求 completed 落地为 done 标记，需求重新打开卡片不动，之后会话新一轮清掉回到 running", () => {
     const h = createHarness(50_000);
-    h.createSession("s-marked", undefined, 10_000);
-    h.createSession("s-unmarked", undefined, 20_000);
+    const marked = h.createSession("s-marked", undefined, 10_000);
+    const unmarked = h.createSession("s-unmarked", undefined, 20_000);
+    h.createSession("s-newer", undefined, 20_000);
     h.linkRequirement("s-marked", "req-1");
     h.linkRequirement("s-unmarked", "req-2");
+    h.linkRequirement("s-newer", "req-3");
 
-    // 标记在 15_000，需求在 30_000 完成 → done (system)。
-    h.marks.update("session", "s-marked", { mark: "active" }, 15_000);
+    // 标记在 15_000，需求在 30_000 完成 → 落地成 done 标记（marked_at = now），本次报 system，备注保留。
+    h.marks.update("session", "s-marked", { mark: "active", note: "收尾备注" }, 15_000);
     h.setRequirements({
       "req-1": { status: "completed", updatedAt: 30_000 },
       "req-2": { status: "completed", updatedAt: 25_000 },
+      "req-3": { status: "completed", updatedAt: 10_000 },
     });
-    expect(h.desk.item("s-marked", "zh-CN")).toMatchObject({ state: "done", stateSource: "system" });
-    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "done", stateSource: "system" });
+    expect(h.desk.item("s-marked", "zh-CN")).toMatchObject({ state: "done", stateSource: "system", mark: { mark: "done", noteFirstLine: "收尾备注" } });
+    expect(h.marks.get("session", "s-marked")).toMatchObject({ mark: "done", markedAt: 50_000, note: "收尾备注" });
+    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "done", stateSource: "system", mark: { mark: "done" } });
+    expect(h.marks.get("session", "s-unmarked")).toMatchObject({ mark: "done", markedAt: 50_000 });
 
-    // 人在需求完成之后（40_000）又手动改回 parked → 以人最后改的为准。
-    h.marks.update("session", "s-marked", { mark: "parked" }, 40_000);
+    // 需求完成早于最后动静（10_000 < 20_000）→ 不落地，仍为 active（system）。
+    expect(h.desk.item("s-newer", "zh-CN")).toMatchObject({ state: "active", stateSource: "system" });
+    expect(h.marks.get("session", "s-newer")).toBeNull();
+
+    // 人在需求完成之后（55_000）又手动改回 parked → 以人最后改的为准。
+    h.setNow(55_000);
+    h.marks.setSessionMark("s-marked", "parked", 55_000);
     expect(h.desk.item("s-marked", "zh-CN")).toMatchObject({ state: "parked", stateSource: "manual" });
 
-    // 需求完成早于最后动静（20_000）→ 推进中（system）。
-    h.setRequirements({ "req-2": { status: "completed", updatedAt: 10_000 } });
-    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "active", stateSource: "system" });
+    // 需求改回 in_development（重新打开）→ 已落地的 s-unmarked 仍为 done，不跳回。
+    h.setNow(60_000);
+    h.setRequirements({ "req-2": { status: "in_development", updatedAt: 60_000 } });
+    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "done" });
 
-    // 需求重新打开（非 completed）→ 不算 done。
-    h.setRequirements({ "req-2": { status: "in_progress", updatedAt: 45_000 } });
-    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "active", stateSource: "system" });
+    // 之后会话有新一轮 → 清掉 done 标记，回到 running（system）。
+    h.setNow(65_000);
+    h.turn(unmarked, "turn.started", null, 65_000);
+    expect(h.marks.get("session", "s-unmarked")).toBeNull();
+    expect(h.desk.item("s-unmarked", "zh-CN")).toMatchObject({ state: "running", stateSource: "system" });
+    void marked;
   });
 
   it("RequirementStatusCache：同步读缓存、后台刷新、60 秒有效、查失败当没有不影响其余、变更有 changed 通知", async () => {

@@ -1,12 +1,15 @@
-import type { DeskItemDto, DeskState } from "@suduo/client-contracts";
+import type { AttentionItemDto, DeskItemDto, DeskState } from "@suduo/client-contracts";
 import { describe, expect, it } from "vitest";
 import {
+  appBadgeCount,
   applyDeskItem,
+  canManuallyMarkUnread,
   DESK_COLUMNS,
   DESK_FOLDED_GROUPS,
   deskBadgeCount,
   filterByProject,
   groupDesk,
+  nonSessionAttentionCount,
   removeDeskItem,
 } from "../src/features/desk/model.js";
 
@@ -104,5 +107,37 @@ describe("看板分列", () => {
     expect(updated[0]!.state).toBe("unread");
     expect(applyDeskItem(items, item("c", "parked"))).toHaveLength(3);
     expect(removeDeskItem(items, "a").map((entry) => entry.session.id)).toEqual(["b"]);
+  });
+
+  it("D：角标算法 = 看板 needs_me + unread + 非会话的需要我项（手动改走的卡片不被 attention 重复或残留计入）", () => {
+    const grouped = groupDesk([
+      item("need-1", "needs_me", { needs: [10] }),
+      item("unread-1", "unread", { unread: true }),
+      // 手动搁置的卡片：即使 attention 里仍挂着它的 failed_turn / delegation_verdict，也不计入角标。
+      item("parked-1", "parked", { needs: [20], mark: "parked", stateSource: "manual" }),
+    ]);
+    const attentionItems: AttentionItemDto[] = [
+      { id: "ap:1", kind: "approval", title: "t", summary: "s", url: "/sessions/need-1", createdAt: 10, sessionId: "need-1", directAction: "approve" },
+      { id: "ft:1", kind: "failed_turn", title: "t", summary: "s", url: "/sessions/parked-1", createdAt: 20, sessionId: "parked-1", directAction: null },
+      { id: "dv:1", kind: "delegation_verdict", title: "t", summary: "s", url: "/sessions/parked-1", createdAt: 21, sessionId: "parked-1", directAction: null },
+      { id: "rv:1", kind: "review", title: "t", summary: "s", url: "/sessions/parked-1", createdAt: 22, sessionId: "parked-1", directAction: null },
+      // 非会话类：room_mention、change_proposal、以及 sessionId 为空的项都要计入。
+      { id: "rm:1", kind: "room_mention", title: "t", summary: "s", url: "/rooms/r1", createdAt: 30, roomId: "r1", directAction: null },
+      { id: "cp:1", kind: "change_proposal", title: "t", summary: "s", url: "/proposals/p1", createdAt: 31, sessionId: "need-1", directAction: null },
+      { id: "orphan:1", kind: "approval", title: "t", summary: "s", url: "/sessions", createdAt: 32, directAction: null },
+    ];
+    expect(nonSessionAttentionCount(attentionItems)).toBe(3);
+    expect(appBadgeCount(grouped, attentionItems)).toBe(1 + 1 + 3);
+    expect(appBadgeCount(undefined, attentionItems)).toBe(attentionItems.length);
+    expect(appBadgeCount(grouped, undefined)).toBe(2);
+  });
+
+  it("E：needs_me / running 不允许手动设成 unread，其余允许", () => {
+    expect(canManuallyMarkUnread("needs_me")).toBe(false);
+    expect(canManuallyMarkUnread("running")).toBe(false);
+    expect(canManuallyMarkUnread("unread")).toBe(true);
+    expect(canManuallyMarkUnread("active")).toBe(true);
+    expect(canManuallyMarkUnread("parked")).toBe(true);
+    expect(canManuallyMarkUnread("done")).toBe(true);
   });
 });

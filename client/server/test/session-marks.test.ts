@@ -173,6 +173,59 @@ describe("标记仓储", () => {
     });
   });
 
+  it("setSessionMark：重复设同一状态也刷新 markedAt、保留备注、清 doneClearedAt", () => {
+    withDatabase((database, marks) => {
+      marks.update("session", "s1", { mark: "active", note: "留着备注" }, 1_000);
+      database.prepare("UPDATE session_list_marks SET done_cleared_at = 1500 WHERE kind = 'session' AND target_id = 's1'").run();
+
+      const updated = marks.setSessionMark("s1", "active", 5_000);
+      expect(updated).toEqual({
+        kind: "session",
+        targetId: "s1",
+        mark: "active",
+        markedAt: 5_000,
+        note: "留着备注",
+        noteUpdatedAt: 1_000,
+        doneClearedAt: null,
+      });
+      expect(mark(marks, "session", "s1")).toEqual(updated);
+
+      // 原来没记录时也能直接插入。
+      const fresh = marks.setSessionMark("s2", "done", 6_000);
+      expect(fresh).toEqual({
+        kind: "session",
+        targetId: "s2",
+        mark: "done",
+        markedAt: 6_000,
+        note: null,
+        noteUpdatedAt: null,
+        doneClearedAt: null,
+      });
+    });
+  });
+
+  it("clearSessionMarkIfBefore：仅 marked_at < at 时清除，>= at 或无标记不动", () => {
+    withDatabase((_database, marks) => {
+      marks.update("session", "s1", { mark: "parked", note: "保留备注" }, 2_000);
+      marks.update("session", "s2", { mark: "done" }, 2_000);
+
+      // at <= markedAt：不动。
+      marks.clearSessionMarkIfBefore("s1", 1_500, 3_000);
+      marks.clearSessionMarkIfBefore("s1", 2_000, 3_000);
+      expect(mark(marks, "session", "s1")).toMatchObject({ mark: "parked", markedAt: 2_000, note: "保留备注" });
+
+      // at > markedAt：清 mark / markedAt，备注留着；无备注直接删行。
+      marks.clearSessionMarkIfBefore("s1", 2_001, 3_000);
+      expect(mark(marks, "session", "s1")).toMatchObject({ mark: null, markedAt: null, note: "保留备注" });
+
+      marks.clearSessionMarkIfBefore("s2", 2_001, 3_000);
+      expect(mark(marks, "session", "s2")).toBeNull();
+
+      // 无标记调用不报错。
+      marks.clearSessionMarkIfBefore("never", 9_000, 9_000);
+    });
+  });
+
   it("你开新会话：所在需求组的「已完成」取消，会话自己的不动；按目标取消（并行试做）", () => {
     withDatabase((database, marks, newSession) => {
       const source = newSession();
