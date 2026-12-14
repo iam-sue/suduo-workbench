@@ -25,7 +25,7 @@ jobs:
   publish:
     name: publish preview payload
     # Only main feeds the preview channel: a manual run from another branch would ship that branch to every preview user.
-    if: github.repository == 'wukong988/suduo-workbench' && github.ref == 'refs/heads/main'
+    if: github.repository == 'iam-sue/suduo-workbench' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

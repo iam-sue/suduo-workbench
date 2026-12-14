@@ -11,8 +11,8 @@
 
 A self-hosted requirements workspace for teams that build with AI coding agents: Codex, Claude Code and more.
 
-[![Release](https://img.shields.io/github/v/release/wukong988/suduo-workbench?color=3451D1&label=release)](https://github.com/wukong988/suduo-workbench/releases)
-[![CI](https://github.com/wukong988/suduo-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wukong988/suduo-workbench/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/iam-sue/suduo-workbench?color=3451D1&label=release)](https://github.com/iam-sue/suduo-workbench/releases)
+[![CI](https://github.com/iam-sue/suduo-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iam-sue/suduo-workbench/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-3451D1)](LICENSE)
 [![Client: macOS | Windows](https://img.shields.io/badge/client-macOS%20%7C%20Windows-12A594)](client/README.md)
 [![Server: Linux + Docker](https://img.shields.io/badge/server-Linux%20%2B%20Docker-12A594)](cloud/DEPLOYMENT.md)
@@ -121,7 +121,7 @@ SuDuo (速舵) is where a development team keeps its requirements and discussion
 **1. Deploy the server** (once per team, on the server):
 
 ```bash
-git clone https://github.com/wukong988/suduo-workbench.git
+git clone https://github.com/iam-sue/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # the latest release
 cd cloud
@@ -132,11 +132,11 @@ The script prints the address when the server is ready. The [deployment guide](c
 
 **2. Install the client** (each person, on their own computer). Either:
 
-- **Desktop app (trial):** download the installer from the [latest release](https://github.com/wukong988/suduo-workbench/releases/latest): `…-mac-arm64.dmg` for Apple silicon, `…-mac-x64.dmg` for Intel Macs, `SuDuo-Setup-…-x64.exe` for Windows. It isn't signed yet, so the first time you open it you allow it once: on macOS click **Open Anyway** under **System Settings → Privacy & Security**; on Windows click **More info → Run anyway**. The [client guide](client/README.md#desktop-app-trial) has the details.
+- **Desktop app (trial):** download the installer from the [latest release](https://github.com/iam-sue/suduo-workbench/releases/latest): `…-mac-arm64.dmg` for Apple silicon, `…-mac-x64.dmg` for Intel Macs, `SuDuo-Setup-…-x64.exe` for Windows. It isn't signed yet, so the first time you open it you allow it once: on macOS click **Open Anyway** under **System Settings → Privacy & Security**; on Windows click **More info → Run anyway**. The [client guide](client/README.md#desktop-app-trial) has the details.
 - **From source** (the same commands work in Terminal and PowerShell):
 
 ```bash
-git clone https://github.com/wukong988/suduo-workbench.git
+git clone https://github.com/iam-sue/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # use the same release as your server
 cd client
@@ -166,7 +166,7 @@ SuDuo is in early access. The latest release is 0.20.0: the desktop app updates 
 - Projects now have admins and members, but the server has no invitations and no way to turn off registration yet: anyone who can reach it can register (they start out in no project and can't see any). Keep it on a private network or VPN, or behind a reverse proxy with access control.
 - Tested on macOS (Apple silicon) and on Ubuntu 22.04 / 24.04 servers. Windows and Intel Macs are supported but have had less testing.
 
-See the [changelog](CHANGELOG.md) and [releases](https://github.com/wukong988/suduo-workbench/releases).
+See the [changelog](CHANGELOG.md) and [releases](https://github.com/iam-sue/suduo-workbench/releases).
 
 ## FAQ
 
@@ -226,7 +226,7 @@ SuDuo is **source-available, not open source**. It is licensed under the [PolyFo
 
 ## Contributing and contact
 
-- **Bugs and questions**: [GitHub Issues](https://github.com/wukong988/suduo-workbench/issues)
+- **Bugs and questions**: [GitHub Issues](https://github.com/iam-sue/suduo-workbench/issues)
 - **Contributing**: [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security issues**: email security@suduo.dev rather than opening a public issue
 - **Commercial registration**: license@suduo.dev

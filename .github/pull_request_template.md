@@ -9,4 +9,4 @@
 ## Checklist / 检查项
 
 - [ ] `pnpm typecheck && pnpm build && pnpm lint && pnpm test` pass in the workspace(s) I changed / 改动所在的端质量门通过
-- [ ] I have read and agree to the CLA ([CLA.md](https://github.com/wukong988/suduo-workbench/blob/main/CLA.md))
+- [ ] I have read and agree to the CLA ([CLA.md](https://github.com/iam-sue/suduo-workbench/blob/main/CLA.md))

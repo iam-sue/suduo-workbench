@@ -386,7 +386,7 @@ async function main() {
         size,
         sha256,
       },
-      notesUrl: `https://github.com/wukong988/suduo-workbench/releases/tag/v${meta.version}`,
+      notesUrl: `https://github.com/iam-sue/suduo-workbench/releases/tag/v${meta.version}`,
     });
     const envelope = signManifest(manifest, keys.privateKey);
     const finalEnvelope = signedMutator ? signedMutator(envelope) : envelope;

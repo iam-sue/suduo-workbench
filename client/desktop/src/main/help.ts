@@ -6,8 +6,8 @@ export function helpUrl(kind: "website" | "guide" | "issues", locale: DesktopLoc
     case "website":
       return locale === "zh-CN" ? "https://suduo.dev/zh/" : "https://suduo.dev/";
     case "guide":
-      return `https://github.com/wukong988/suduo-workbench/blob/main/client/README${locale === "zh-CN" ? ".zh-CN" : ""}.md`;
+      return `https://github.com/iam-sue/suduo-workbench/blob/main/client/README${locale === "zh-CN" ? ".zh-CN" : ""}.md`;
     case "issues":
-      return "https://github.com/wukong988/suduo-workbench/issues";
+      return "https://github.com/iam-sue/suduo-workbench/issues";
   }
 }

@@ -7,7 +7,7 @@ import { decideUpdate, verifyManifest, type UpdateManifest } from "./update-mani
 import type { HotUpdateBackend } from "./updater.js";
 
 /** GitHub 仓库地址（正式与预览通道的更新清单都挂在这个仓库的 Release 上）。 */
-export const UPDATE_REPO_URL = "https://github.com/wukong988/suduo-workbench";
+export const UPDATE_REPO_URL = "https://github.com/iam-sue/suduo-workbench";
 const MANIFEST_FILENAME = "suduo-update.json";
 /** 更新清单的响应体上限：正常只有几百字节，超过 64 KB 直接拒绝，避免被异常响应撑爆内存。 */
 export const MAX_MANIFEST_BYTES = 64 * 1024;

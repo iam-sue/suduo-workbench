@@ -9,7 +9,7 @@ import { buildManifest, payloadMeta, readShellPublicKeys, signManifest, verifyEn
 import { runPnpm } from "./run-pnpm.mjs";
 import { buildPayload } from "./stage.mjs";
 
-const DEFAULT_NOTES_URL = "https://github.com/wukong988/suduo-workbench/releases";
+const DEFAULT_NOTES_URL = "https://github.com/iam-sue/suduo-workbench/releases";
 const DEFAULT_OUT_DIR = join(clientRoot, "dist-payload");
 const PAYLOAD_WORK_DIR = join(clientRoot, ".build", "payload");
 

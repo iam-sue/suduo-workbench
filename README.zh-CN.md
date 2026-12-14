@@ -11,8 +11,8 @@
 
 给用 AI 编码 Agent（Codex、Claude Code 等）开发的团队准备的、可以自己部署的需求协作工作台。
 
-[![Release](https://img.shields.io/github/v/release/wukong988/suduo-workbench?color=3451D1&label=release)](https://github.com/wukong988/suduo-workbench/releases)
-[![CI](https://github.com/wukong988/suduo-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wukong988/suduo-workbench/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/iam-sue/suduo-workbench?color=3451D1&label=release)](https://github.com/iam-sue/suduo-workbench/releases)
+[![CI](https://github.com/iam-sue/suduo-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iam-sue/suduo-workbench/actions/workflows/ci.yml)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-3451D1)](LICENSE.zh-CN.md)
 [![Client: macOS | Windows](https://img.shields.io/badge/client-macOS%20%7C%20Windows-12A594)](client/README.zh-CN.md)
 [![Server: Linux + Docker](https://img.shields.io/badge/server-Linux%20%2B%20Docker-12A594)](cloud/DEPLOYMENT.zh-CN.md)
@@ -119,7 +119,7 @@
 **1. 部署服务器**（每个团队一次，在服务器上执行）：
 
 ```bash
-git clone https://github.com/wukong988/suduo-workbench.git
+git clone https://github.com/iam-sue/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # 最新的发布版本
 cd cloud
@@ -130,11 +130,11 @@ sudo ./scripts/suduo-cloud.sh install --mirror cn   # 在国内用镜像源；�
 
 **2. 安装客户端**（每个人在自己电脑上）。两种方式任选：
 
-- **桌面应用（试用版）**：从[最新版本](https://github.com/wukong988/suduo-workbench/releases/latest)下载安装包：Apple 芯片的 Mac 用 `…-mac-arm64.dmg`，Intel 的 Mac 用 `…-mac-x64.dmg`，Windows 用 `SuDuo-Setup-…-x64.exe`。它还没有签名，第一次打开时要放行一次：macOS 在 **系统设置 → 隐私与安全性** 里点「仍要打开」；Windows 点「更多信息 → 仍要运行」。细节见[客户端指南](client/README.zh-CN.md#桌面应用试用版)。
+- **桌面应用（试用版）**：从[最新版本](https://github.com/iam-sue/suduo-workbench/releases/latest)下载安装包：Apple 芯片的 Mac 用 `…-mac-arm64.dmg`，Intel 的 Mac 用 `…-mac-x64.dmg`，Windows 用 `SuDuo-Setup-…-x64.exe`。它还没有签名，第一次打开时要放行一次：macOS 在 **系统设置 → 隐私与安全性** 里点「仍要打开」；Windows 点「更多信息 → 仍要运行」。细节见[客户端指南](client/README.zh-CN.md#桌面应用试用版)。
 - **从源码运行**（终端和 PowerShell 用同样的命令）：
 
 ```bash
-git clone https://github.com/wukong988/suduo-workbench.git
+git clone https://github.com/iam-sue/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # 和服务器用同一个版本
 cd client
@@ -164,7 +164,7 @@ AI Agent 接入细节、更新、数据位置和常见问题见[客户端指南]
 - 项目有了管理员和成员，但服务器还没有邀请和注册开关：能访问到它的人都能注册（注册后不在任何项目里，看不到任何项目）。请只在内网或 VPN 内开放，或放在带访问控制的反向代理后面。
 - 在 macOS（Apple 芯片）和 Ubuntu 22.04 / 24.04 服务器上测试过；Windows 和 Intel Mac 也支持，但测试得少一些。
 
-版本变化见[更新日志](CHANGELOG.zh-CN.md)和 [Releases](https://github.com/wukong988/suduo-workbench/releases)。
+版本变化见[更新日志](CHANGELOG.zh-CN.md)和 [Releases](https://github.com/iam-sue/suduo-workbench/releases)。
 
 ## 常见疑问
 
@@ -224,7 +224,7 @@ Linux 不是正式支持的客户端平台，但开发和测试时可以在 Linu
 
 ## 参与和联系
 
-- **问题反馈与提问**：[GitHub Issues](https://github.com/wukong988/suduo-workbench/issues)
+- **问题反馈与提问**：[GitHub Issues](https://github.com/iam-sue/suduo-workbench/issues)
 - **参与贡献**：[CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)
 - **安全问题**：请发邮件到 security@suduo.dev，不要公开提 issue
 - **商用登记**：license@suduo.dev

@@ -248,7 +248,7 @@ describe("清单构建与 Ed25519 签名", () => {
         size: 6812345,
         sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       },
-      notesUrl: "https://github.com/wukong988/suduo-workbench/releases",
+      notesUrl: "https://github.com/iam-sue/suduo-workbench/releases",
     });
 
     const { signed, signature } = signManifest(manifest, privateKey);
@@ -274,7 +274,7 @@ describe("清单构建与 Ed25519 签名", () => {
         size: 6812345,
         sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       },
-      notesUrl: "https://github.com/wukong988/suduo-workbench/releases",
+      notesUrl: "https://github.com/iam-sue/suduo-workbench/releases",
     });
   });
 });
@@ -307,7 +307,7 @@ describe("命令行参数校验与钥匙脚本", () => {
       { SUDUO_UPDATE_SIGNING_KEY: "dummy-key" },
     );
     expect(parsed.baseUrl).toBe("https://example.invalid/r");
-    expect(parsed.notesUrl).toBe("https://github.com/wukong988/suduo-workbench/releases");
+    expect(parsed.notesUrl).toBe("https://github.com/iam-sue/suduo-workbench/releases");
   });
 
   it("payload-keys.mjs 生成 0600 私钥、标准输出只有公钥、不覆盖已有文件、缺参数报错", () => {

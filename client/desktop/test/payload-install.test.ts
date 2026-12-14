@@ -61,11 +61,11 @@ function sampleManifest(overrides: Partial<UpdateManifest> = {}): UpdateManifest
     ...sampleMeta(),
     channel: "stable",
     payload: {
-      url: "https://github.com/wukong988/suduo/releases/download/v0.21.0/suduo-payload-20261220093012.zip",
+      url: "https://github.com/iam-sue/suduo/releases/download/v0.21.0/suduo-payload-20261220093012.zip",
       size: 123,
       sha256: "a".repeat(64),
     },
-    notesUrl: "https://github.com/wukong988/suduo/releases/tag/v0.21.0",
+    notesUrl: "https://github.com/iam-sue/suduo/releases/tag/v0.21.0",
     ...overrides,
   };
 }

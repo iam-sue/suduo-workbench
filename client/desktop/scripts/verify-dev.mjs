@@ -167,7 +167,7 @@ await app.evaluate(({ Menu }) => {
 });
 await delay(200);
 const openedHelp = await app.evaluate(() => globalThis.__opened);
-check("「报告问题」交给系统浏览器打开 GitHub Issues", openedHelp.includes("https://github.com/wukong988/suduo-workbench/issues"), JSON.stringify(openedHelp));
+check("「报告问题」交给系统浏览器打开 GitHub Issues", openedHelp.includes("https://github.com/iam-sue/suduo-workbench/issues"), JSON.stringify(openedHelp));
 const prefsBefore = await window.evaluate(() => window.suDuoDesktop.getPreferences());
 check("偏好：开机自启默认关；开发态不改系统登录项", prefsBefore.openAtLogin === false && prefsBefore.openAtLoginStatus === "unavailable", JSON.stringify(prefsBefore));
 const prefsAfter = await window.evaluate(() => window.suDuoDesktop.setPreferences({ openAtLogin: true }));

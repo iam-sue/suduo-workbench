@@ -95,7 +95,7 @@ export function builderConfig({ arch, appDir, resources }) {
     },
     // 应用内更新读 GitHub Release 上的 latest.yml / latest-mac.yml（打进安装包的 app-update.yml 指明仓库）。
     // 这里只生成这些文件，不上传：上传由 desktop.yml 在三台构建机都做完后统一做（两台 Mac 的 latest-mac.yml 要合并）。
-    publish: { provider: "github", owner: "wukong988", repo: "suduo-workbench", releaseType: "release" },
+    publish: { provider: "github", owner: "iam-sue", repo: "suduo-workbench", releaseType: "release" },
   };
 }
 

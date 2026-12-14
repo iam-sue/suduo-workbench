@@ -10,7 +10,7 @@ import type { ProjectInvitationService } from "../../application/project-invitat
 import { projectAccess } from "../access-guard.js";
 import { actorId, idSchema } from "../http-helpers.js";
 
-const SUDUO_RELEASES_URL = "https://github.com/wukong988/suduo-workbench/releases";
+const SUDUO_RELEASES_URL = "https://github.com/iam-sue/suduo-workbench/releases";
 const JOIN_PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 

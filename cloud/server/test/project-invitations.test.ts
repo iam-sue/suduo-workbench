@@ -714,7 +714,7 @@ describe("邀请链接与公开说明页（4.2、R3、R4、R5、R6、R7）", () 
     expect(valid.body).not.toContain("<script>alert");
     expect(valid.body).not.toContain("绝密需求内容-不能出现在公开页");
     expect(valid.body).toContain("打开 SuDuo，在登录页或项目切换器里粘贴这个链接");
-    expect(valid.body).toContain("https://github.com/wukong988/suduo-workbench/releases");
+    expect(valid.body).toContain("https://github.com/iam-sue/suduo-workbench/releases");
 
     // 作废后：200 HTML，显示已失效，不再包含项目名。
     expect((await inject(admin, "DELETE", `/v2/projects/${project.id}/invite-link`)).statusCode).toBe(204);

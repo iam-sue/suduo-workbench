@@ -1066,7 +1066,7 @@ class DesktopController {
       hot,
       channel: () => this.prefs.updateChannel,
       canInstall: process.platform === "win32",
-      releasePage: (version) => `https://github.com/wukong988/suduo-workbench/releases/tag/v${version}`,
+      releasePage: (version) => `https://github.com/iam-sue/suduo-workbench/releases/tag/v${version}`,
       openExternal: (url) => {
         if (isExternalOpenable(url)) {
           void shell.openExternal(url);

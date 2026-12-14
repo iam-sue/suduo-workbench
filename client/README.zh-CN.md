@@ -12,7 +12,7 @@ SuDuo 客户端运行在每个人自己的电脑上：一个只监听 `127.0.0.1
 
 桌面应用自带客户端需要的一切，不用装 Node.js 和 pnpm（git 只在检查点和分支状态里用到）。它是试用版：还没有签名。
 
-1. 从[最新版本](https://github.com/wukong988/suduo-workbench/releases/latest)下载适合你电脑的安装包。同一页的 `SHA256SUMS.txt` 列出了校验值。
+1. 从[最新版本](https://github.com/iam-sue/suduo-workbench/releases/latest)下载适合你电脑的安装包。同一页的 `SHA256SUMS.txt` 列出了校验值。
 
    | 电脑 | 文件 |
    |---|---|
@@ -53,7 +53,7 @@ SuDuo 客户端运行在每个人自己的电脑上：一个只监听 `127.0.0.1
 macOS（终端）或 Windows（PowerShell）：
 
 ```bash
-git clone https://github.com/wukong988/suduo-workbench.git
+git clone https://github.com/iam-sue/suduo-workbench.git
 cd suduo-workbench
 git checkout "$(git describe --tags --abbrev=0)"   # 最新的发布版本
 cd client
