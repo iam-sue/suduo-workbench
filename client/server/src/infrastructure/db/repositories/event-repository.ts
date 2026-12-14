@@ -62,6 +62,19 @@ interface EventRow {
   created_at: number;
 }
 
+/**
+ * 「某些会话里的少数几类事件」这种查询都点名用这个索引（会话, 类型, 序号）。
+ *
+ * 不点名时，只要语句里带着按序号排序，SQLite 会改走（会话, 序号）索引：把这些会话的全部事件逐条读出来再按类型筛。
+ * 没有会话条件的更直接整表扫。账本到两百万条时一次要几百毫秒到一秒多（冷的时候要把整个库读一遍），
+ * 而本机数据库是同步读的，这段时间整个服务不响应——看板、会话列表、打开会话都在排队。
+ * 所以点名索引；语句里的排序照旧（取回的只有这几类事件，多一步临时排序很便宜）。要看所有会话时用 SESSIONS_WITH_EVENTS 逐个会话找。
+ */
+const SESSION_TYPE_INDEX = "idx_events_session_type_after";
+
+/** 所有会话：事件的 session_id 有外键、事件从不删除，所以「属于某个会话的事件」就是全部事件。 */
+const SESSIONS_WITH_EVENTS = "session_id IN (SELECT id FROM sessions)";
+
 export class EventRepository {
   constructor(private readonly database: DatabasePort) {}
 
@@ -365,7 +378,7 @@ export class EventRepository {
     const rows = this.database
       .prepare(
         [
-          "SELECT turn_ref, thread_ref_json, type, seq FROM events",
+          `SELECT turn_ref, thread_ref_json, type, seq FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
           "WHERE session_id = @sessionId AND turn_ref IS NOT NULL",
           "AND type IN ('turn.started', 'turn.completed', 'turn.interrupted', 'turn.start-failed')",
           "ORDER BY seq ASC",
@@ -395,7 +408,14 @@ export class EventRepository {
    */
   listQueueEvents(): EventRecord[] {
     return this.database
-      .prepare("SELECT * FROM events WHERE type IN ('turn.queued', 'turn.dequeued', 'turn.start-failed') ORDER BY seq ASC")
+      .prepare(
+        [
+          `SELECT * FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
+          `WHERE ${SESSIONS_WITH_EVENTS}`,
+          "AND type IN ('turn.queued', 'turn.dequeued', 'turn.start-failed')",
+          "ORDER BY seq ASC",
+        ].join(" "),
+      )
       .all<EventRow>({})
       .map(mapEvent);
   }
@@ -472,9 +492,10 @@ export class EventRepository {
       "FROM (",
       "SELECT session_id, session_thread_id, thread_ref_json, turn_ref, type, seq, ts, ROW_NUMBER() OVER (",
       "PARTITION BY session_id, json_extract(thread_ref_json, '$.threadId'), turn_ref ORDER BY seq DESC",
-      ") AS rn FROM events",
-      "WHERE seq <= @throughSeq AND turn_ref IS NOT NULL AND thread_ref_json IS NOT NULL",
+      `) AS rn FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
+      `WHERE ${SESSIONS_WITH_EVENTS}`,
       "AND type IN ('turn.started', 'turn.completed', 'turn.interrupted', 'turn.start-failed')",
+      "AND seq <= @throughSeq AND turn_ref IS NOT NULL AND thread_ref_json IS NOT NULL",
       ") r WHERE r.rn = 1 AND r.type = 'turn.started' ORDER BY r.seq ASC",
     ].join(" "),
   )
@@ -501,12 +522,12 @@ export class EventRepository {
         [
           "SELECT b.session_id, b.session_thread_id, b.thread_ref_json, b.payload_json, b.ts,",
           "EXISTS (SELECT 1 FROM events l WHERE l.session_id = b.session_id AND l.type = 'turn.started' AND l.seq > b.seq AND l.seq <= @throughSeq) AS later_turn",
-          "FROM (",
-          "SELECT session_id, session_thread_id, thread_ref_json, payload_json, seq, ts, ROW_NUMBER() OVER (",
-          "PARTITION BY session_id ORDER BY seq DESC",
-          ") AS rn FROM events",
-          "WHERE seq <= @throughSeq AND type = 'background.tasks-updated'",
-          ") b WHERE b.rn = 1 ORDER BY b.seq ASC",
+          "FROM events b WHERE b.seq IN (",
+          // 每个会话最后一条：只在索引里找，不把历史上每一条后台任务快照都读出来。
+          `SELECT MAX(seq) FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
+          `WHERE ${SESSIONS_WITH_EVENTS} AND type = 'background.tasks-updated' AND seq <= @throughSeq`,
+          "GROUP BY session_id",
+          ") ORDER BY b.seq ASC",
         ].join(" "),
       )
       .all<Pick<EventRow, "session_id" | "session_thread_id" | "thread_ref_json" | "payload_json" | "ts"> & { later_turn: number }>({ throughSeq });
@@ -550,7 +571,8 @@ export class EventRepository {
 
   /**
    * 序号大于 afterSeq（本次启动以来）的事件里，开始了、至今还没结束的回合分布在几个会话里（含房间任务会话）。
-   * 上次异常退出时没写完的回合会一直停在 turn.started，不能算成「正在进行」。按序号而不是时间：走主键范围扫描，也不受系统时间回拨影响。
+   * 上次异常退出时没写完的回合会一直停在 turn.started，不能算成「正在进行」。按序号而不是时间：不受系统时间回拨影响。
+   * 逐个会话在索引里找这几类事件，不扫启动以来的全部事件（服务开得久了那一段会很长）。
    */
   countRunningSessionsAfter(afterSeq: number): number {
     const row = this.database
@@ -559,9 +581,10 @@ export class EventRepository {
           "SELECT COUNT(DISTINCT session_id) AS count FROM (",
           "SELECT session_id, type, ROW_NUMBER() OVER (",
           "PARTITION BY session_id, json_extract(thread_ref_json, '$.threadId'), turn_ref ORDER BY seq DESC",
-          ") AS rn FROM events",
-          "WHERE seq > @afterSeq AND turn_ref IS NOT NULL AND thread_ref_json IS NOT NULL",
+          `) AS rn FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
+          `WHERE ${SESSIONS_WITH_EVENTS}`,
           "AND type IN ('turn.started', 'turn.completed', 'turn.interrupted', 'turn.start-failed')",
+          "AND seq > @afterSeq AND turn_ref IS NOT NULL AND thread_ref_json IS NOT NULL",
           ") WHERE rn = 1 AND type = 'turn.started'",
         ].join(" "),
       )
@@ -584,7 +607,7 @@ export class EventRepository {
         [
           "SELECT session_id, seq, type, turn_ref, thread_ref_json, payload_json, ts,",
           "json_extract(payload_json, '$.turn.status') AS turn_status",
-          "FROM events",
+          `FROM events INDEXED BY ${SESSION_TYPE_INDEX}`,
           `WHERE session_id IN (${placeholders.join(", ")})`,
           "AND type IN ('turn.started', 'turn.completed', 'turn.interrupted', 'turn.start-failed', 'background.tasks-updated')",
           "ORDER BY session_id ASC, seq ASC",
