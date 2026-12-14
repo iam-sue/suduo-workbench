@@ -7,6 +7,7 @@ export * from "./collaboration.js";
 export * from "./errors.js";
 export * from "./external-boards.js";
 export * from "./health.js";
+export * from "./invitations.js";
 export * from "./limits.js";
 export * from "./members.js";
 export * from "./ops-accounts.js";

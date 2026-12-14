@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   requirementsSettings: vi.fn(),
   runDoctor: vi.fn(),
   saveRequirementsMapping: vi.fn(),
+  testRequirementsSettings: vi.fn(),
 }));
 
 vi.mock("../src/api/client.js", () => ({ api: apiMocks }));
@@ -164,6 +165,13 @@ describe("M4b 手机端项目设置与首启向导", () => {
       mappingCount: 0,
     });
     apiMocks.requirementsHealth.mockResolvedValue({ status: "ok", features: ["external_board_v1", "ai_collab_v1", "ops_accounts_v1"] });
+    apiMocks.testRequirementsSettings.mockResolvedValue({
+      baseUrl: "https://requirements.example.com",
+      reachable: true,
+      message: "ok",
+      version: "0.19.0",
+      features: ["external_board_v1", "ai_collab_v1", "ops_accounts_v1", "project_invitations_v1"],
+    });
     apiMocks.listRequirementsMappings.mockResolvedValue({ items: [] });
     apiMocks.listRequirementsProjects.mockResolvedValue({ items: [makeProject("admin")] });
     apiMocks.listProjectMembers.mockResolvedValue({

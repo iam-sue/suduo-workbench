@@ -7,6 +7,8 @@ import { PageFailure } from "../../feedback/components/index.js";
 import { useLayoutTier } from "../../ui/layout-tier.js";
 import { usePageFailureProps } from "../../ui/message.js";
 import { useCurrentProject, useProjects } from "../project-context.js";
+import { settingsQuery } from "../queries.js";
+import { JoinByInviteLinkDialog, PendingInviteJoinDialog, useMyInvitations } from "../../features/project-invitations/index.js";
 import { RequirementsRealtimeProvider } from "../../features/requirements/realtime.js";
 import { RoomLauncher } from "../../features/rooms/window/RoomLauncher.js";
 import { RoomWindow } from "../../features/rooms/window/RoomWindow.js";
@@ -65,10 +67,14 @@ export function AppShell() {
 
   const pendingAction = usePendingProjectAction();
   const [creatingProject, setCreatingProject] = useState(false);
+  const [joiningByLink, setJoiningByLink] = useState(false);
   const settingsTarget = useProjectSettingsTarget();
   const { project } = useCurrentProject();
+  const settings = useQuery(settingsQuery).data;
+  const myInvitations = useMyInvitations();
   useEffect(() => {
     if (pendingAction === "create") setCreatingProject(true);
+    if (pendingAction === "join-link") setJoiningByLink(true);
     if (pendingAction === "manage") settingsTarget.openFor(project, pendingProjectSettingsTab() ?? "general");
     if (pendingAction !== null) clearProjectAction();
   }, [pendingAction]);
@@ -136,6 +142,7 @@ export function AppShell() {
           pageFailure={pageFailure}
           attentionCount={attentionCount ?? 0}
           onAttentionClick={() => void navigate({ to: "/attention" })}
+          invitationsCount={myInvitations.items.length}
         />
       ) : (
         <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
@@ -168,6 +175,15 @@ export function AppShell() {
       {phone ? null : <CommandPalette onToggleSidebar={toggleSidebar} />}
       <ShortcutsDialog />
       <CreateProjectDialog open={creatingProject} onOpenChange={setCreatingProject} />
+      <JoinByInviteLinkDialog
+        open={joiningByLink}
+        currentBaseUrl={settings?.baseUrl ?? null}
+        onOpenChange={setJoiningByLink}
+      />
+      <PendingInviteJoinDialog
+        signedIn={settings?.session !== null && settings?.session !== undefined}
+        currentBaseUrl={settings?.baseUrl ?? null}
+      />
       <ProjectSettingsDialog
         project={settingsTarget.project}
         open={settingsTarget.open}

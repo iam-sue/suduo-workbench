@@ -1,5 +1,6 @@
 import type { UserSummaryDto } from "./auth.js";
 import type { ExternalItemChangedPart } from "./external-boards.js";
+import { PROJECT_INVITATION_AUDIT_ACTIONS } from "./invitations.js";
 import { OPS_ACCOUNT_AUDIT_ACTIONS } from "./ops-accounts.js";
 import type { RoomFileKind } from "./rooms.js";
 import type {
@@ -97,6 +98,10 @@ export const AUDIT_RESOURCE_TYPES = [
   "project_member",
   /** 运维账号的登记、修改、改凭据、删除、分配与取消分配（团队运维账号 4.5）：只属于项目，resource_id 是账号 id。 */
   "ops_account",
+  /** 站内邀请的发出、撤回、拒绝（项目邀请）：只属于项目，resource_id 是邀请 id。 */
+  "project_invitation",
+  /** 邀请链接的生成与作废（项目邀请）：只属于项目，resource_id 是链接 id。 */
+  "project_invite_link",
 ] as const;
 
 export type AuditResourceType = (typeof AUDIT_RESOURCE_TYPES)[number];
@@ -207,6 +212,7 @@ export const RECORDED_AUDIT_ACTIONS = [
   ...EXTERNAL_BOARD_AUDIT_ACTIONS,
   ...PROJECT_MEMBER_AUDIT_ACTIONS,
   ...OPS_ACCOUNT_AUDIT_ACTIONS,
+  ...PROJECT_INVITATION_AUDIT_ACTIONS,
 ] as const;
 
 export type RecordedAuditAction = (typeof RECORDED_AUDIT_ACTIONS)[number];
@@ -296,6 +302,11 @@ export const REQUIREMENTS_EVENT_TYPES = [
    * 按项目推给成员；收到后重取运维账号列表。较早的客户端不认识，直接忽略。
    */
   "ops_accounts.changed",
+  /**
+   * 项目的站内邀请有变动（发出、合并、撤回、接受、拒绝）或邀请链接生成 / 作废：带 userId（被邀请人；链接变动时不带）。
+   * 推给项目成员与当事人（被邀请人此时还不是成员）。收到后重取「我收到的邀请」与该项目的邀请列表。较早的客户端不认识，直接忽略。
+   */
+  "project.invitations_changed",
 ] as const;
 
 export type RequirementsEventType =
@@ -315,7 +326,7 @@ export interface RequirementsEventDto {
   externalItemId?: string;
   /** `external_item.changed` 带：这个外部条目哪一块变了，前端据此只重取那一块。 */
   what?: ExternalItemChangedPart;
-  /** `project.members_changed` 带：成员变动的当事人。 */
+  /** `project.members_changed` / `project.invitations_changed` 带：成员变动或邀请的当事人。 */
   userId?: string;
   occurredAt: string;
 }

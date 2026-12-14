@@ -5,7 +5,7 @@ import type { ProjectSettingsTabId } from "./ProjectSettingsDialog.js";
  * 外壳发给页面的一次性动作（例：侧栏「新建项目」→ 需求页打开项目对话框）。
  * 页面处理后调用 clearProjectAction()；动作不进 URL，刷新即消失。
  */
-export type ProjectAction = "create" | "manage";
+export type ProjectAction = "create" | "manage" | "join-link";
 
 let pendingProjectAction: ProjectAction | null = null;
 /** 「manage」打开项目设置时停在哪个页签（Lark 页的入口停在「外部看板」）；不给为「常规」。 */

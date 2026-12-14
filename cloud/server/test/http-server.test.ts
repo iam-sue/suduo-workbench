@@ -25,7 +25,7 @@ describe("requirements-service HTTP lifecycle", () => {
       database: {
         query: vi.fn().mockRejectedValue(new Error("connection refused")),
       } as unknown as Database,
-      auth: {} as AuthService,
+      auth: { tokenVersion: async () => 0 } as unknown as AuthService,
       collaboration: {} as CollaborationService,
       attachments: {} as AttachmentService,
       artifactVersions: {} as ArtifactVersionService,
@@ -46,7 +46,7 @@ describe("requirements-service HTTP lifecycle", () => {
         query: vi.fn().mockResolvedValue({ rows: [] }),
         pool: { query: vi.fn().mockResolvedValue({ rows: [{ version: "011_rooms_and_shared_agents.sql" }] }) },
       } as unknown as Database,
-      auth: {} as AuthService,
+      auth: { tokenVersion: async () => 0 } as unknown as AuthService,
       collaboration: {} as CollaborationService,
       attachments: {} as AttachmentService,
       artifactVersions: {} as ArtifactVersionService,
@@ -72,7 +72,7 @@ describe("requirements-service HTTP lifecycle", () => {
       config: testConfig(),
       // 实时事件流建立时读「我所在的项目」（项目成员与角色 K4）：这里不在任何项目里。
       database: { query: vi.fn().mockResolvedValue({ rows: [] }) } as unknown as Database,
-      auth: {} as AuthService,
+      auth: { tokenVersion: async () => 0 } as unknown as AuthService,
       collaboration: {} as CollaborationService,
       attachments: attachments as unknown as AttachmentService,
       artifactVersions: {} as ArtifactVersionService,
@@ -126,7 +126,7 @@ describe("requirements-service HTTP lifecycle", () => {
       database: {
         query: vi.fn().mockResolvedValue({ rows: [{ project_id: requirement.projectId, agent_owner_id: null, role: "member" }] }),
       } as unknown as Database,
-      auth: {} as AuthService,
+      auth: { tokenVersion: async () => 0 } as unknown as AuthService,
       collaboration: { updateRequirement } as unknown as CollaborationService,
       attachments: {} as AttachmentService,
       artifactVersions: {} as ArtifactVersionService,

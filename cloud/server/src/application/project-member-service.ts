@@ -19,7 +19,15 @@ export interface MemberDepartureCascade {
   closeForDepartedMember(client: QueryExecutor, input: { actorId: string; projectId: string; userId: string }): Promise<DepartureOutcome>;
 }
 
-/** 成员变动的结果：提交后要做的事（更新实时事件的成员集合、推 `project.members_changed`、推级联的房间事件）。 */
+/** 成员变动时对站内邀请的级联（成为成员或离开项目时，在同一事务里撤回其待接受的站内邀请）。 */
+export interface MemberInvitationCascade {
+  revokePendingInTransaction(
+    client: QueryExecutor,
+    input: { actorId: string; projectId: string; userId: string },
+  ): Promise<boolean>;
+}
+
+/** 成员变动的结果：提交后要做的事（更新实时事件的成员集合、推 `project.members_changed`、推级联的房间事件与邀请变动）。 */
 export interface MemberChangeOutcome<T> {
   value: T;
   /** 有实际变化（加入、改了角色、移除）。没变化时不推事件。 */
@@ -30,6 +38,8 @@ export interface MemberChangeOutcome<T> {
   departure: DepartureOutcome | null;
   /** 离开项目时取消了他几个运维账号的分配（>0 时推 `ops_accounts.changed`）；其余为 0。 */
   opsUnassigned: number;
+  /** 本次事务里同步撤回了当事人的待接受站内邀请（为 true 时推带 userId 的 `project.invitations_changed`）。 */
+  invitationRevoked: boolean;
 }
 
 export const PROJECT_ADMIN_REQUIRED_MESSAGE = "Only project admins can do this";
@@ -49,6 +59,7 @@ export class ProjectMemberService {
     private readonly members: ProjectMemberRepository,
     private readonly cascade: MemberDepartureCascade | null,
     private readonly ops: OpsDepartureCascade | null = null,
+    private readonly invitations: MemberInvitationCascade | null = null,
   ) {}
 
   async list(projectId: string): Promise<ListProjectMembersResponse> {
@@ -68,16 +79,33 @@ export class ProjectMemberService {
       const existing = await this.members.find(client, projectId, request.userId);
       if (existing !== null) {
         const changed = await this.changeRole(client, actorId, projectId, existing, request.role);
+        const invitationRevoked =
+          this.invitations === null
+            ? false
+            : await this.invitations.revokePendingInTransaction(client, { actorId, projectId, userId: user.id });
         const member = await this.requireMember(client, projectId, request.userId);
-        return { value: { member, created: false }, changed, membership: null, departure: null, opsUnassigned: 0 };
+        return {
+          value: { member, created: false },
+          changed,
+          membership: null,
+          departure: null,
+          opsUnassigned: 0,
+          invitationRevoked,
+        };
       }
       // 之后一律用库里的 id（小写）：成员集合、事件按它比较。
-      await this.members.insert(client, { projectId, userId: user.id, role: request.role, addedBy: actorId });
+      await this.members.insert(client, { projectId, userId: user.id, role: request.role, addedBy: actorId, joinMethod: "direct" });
       await this.audit(client, actorId, projectId, user.id, "project_member.added", null, {
         userId: user.id,
         displayName: user.displayName,
         role: request.role,
+        joinMethod: "direct",
       });
+      // 直接添加成为成员时，在同一事务里关闭该人在此项目的待接受站内邀请，避免日后被移出后用旧邀请重入。
+      const invitationRevoked =
+        this.invitations === null
+          ? false
+          : await this.invitations.revokePendingInTransaction(client, { actorId, projectId, userId: user.id });
       const member = await this.requireMember(client, projectId, user.id);
       return {
         value: { member, created: true },
@@ -85,6 +113,7 @@ export class ProjectMemberService {
         membership: { projectId, userId: user.id, member: true },
         departure: null,
         opsUnassigned: 0,
+        invitationRevoked,
       };
     });
   }
@@ -96,7 +125,14 @@ export class ProjectMemberService {
       const existing = await this.members.find(client, projectId, userId);
       if (existing === null) throw notFound("Project member");
       const changed = await this.changeRole(client, actorId, projectId, existing, role);
-      return { value: await this.requireMember(client, projectId, userId), changed, membership: null, departure: null, opsUnassigned: 0 };
+      return {
+        value: await this.requireMember(client, projectId, userId),
+        changed,
+        membership: null,
+        departure: null,
+        opsUnassigned: 0,
+        invitationRevoked: false,
+      };
     });
   }
 
@@ -132,7 +168,19 @@ export class ProjectMemberService {
       const departure = this.cascade === null ? null : await this.cascade.closeForDepartedMember(client, { actorId, projectId, userId: target });
       // 运维账号：他在本项目的分配一并取消（K9）。取消分配不等于收回：查看过的密码由管理员决定是否修改（需求 4.2，界面告知）。
       const opsUnassigned = this.ops === null ? 0 : await this.ops.unassignDepartedMember(client, { actorId, projectId, userId: target });
-      return { value: null, changed: true, membership: { projectId, userId: target, member: false }, departure, opsUnassigned };
+      // 离开项目时，一并撤回他在本项目残留的待接受站内邀请。
+      const invitationRevoked =
+        this.invitations === null
+          ? false
+          : await this.invitations.revokePendingInTransaction(client, { actorId, projectId, userId: target });
+      return {
+        value: null,
+        changed: true,
+        membership: { projectId, userId: target, member: false },
+        departure,
+        opsUnassigned,
+        invitationRevoked,
+      };
     });
   }
 

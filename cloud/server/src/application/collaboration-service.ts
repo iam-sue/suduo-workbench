@@ -8,6 +8,7 @@ import type {
   ListProjectsQuery,
   ListRequirementsByIdsQuery,
   ListRequirementsQuery,
+  ListUsersQuery,
   ProjectStatsQuery,
   RequirementsCursorQuery,
   UpdateProjectRequest,
@@ -117,8 +118,14 @@ export class CollaborationService {
     return this.repository.getRequirementByNumber(projectId, number);
   }
 
-  async listUsers() {
-    return { items: await this.repository.listUsers() };
+  listUsers(query: ListUsersQuery = {}) {
+    const paginated = query.q !== undefined || query.limit !== undefined || query.cursor !== undefined;
+    if (!paginated) return this.repository.listUsers();
+    return this.repository.listUsers({
+      ...(query.q === undefined ? {} : { q: query.q }),
+      ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+      limit: pageLimit(query.limit),
+    });
   }
 
   listRequirementActivity(requirementId: string, query: RequirementsCursorQuery) {

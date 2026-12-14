@@ -13,7 +13,7 @@ export class RequirementsEventHub {
     requirementVersion?: number;
     externalItemId?: string;
     what?: ExternalItemChangedPart;
-    /** `project.members_changed`：成员变动的当事人。 */
+    /** `project.members_changed` / `project.invitations_changed`：成员变动或站内邀请的当事人。 */
     userId?: string;
   }): RequirementsEventDto {
     const event: RequirementsEventDto = {

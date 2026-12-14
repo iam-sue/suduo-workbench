@@ -123,6 +123,7 @@ const EXPECTED_ROUTE_ACCESS: Record<string, string> = {
   "POST /v2/auth/login": "public",
   "GET /v2/auth/me": "user",
   "POST /v2/auth/refresh": "user",
+  "POST /v2/auth/password": "user",
   "POST /v2/projects": "user",
   "GET /v2/projects": "cross",
   "GET /v2/projects/:projectId": "member:project",
@@ -180,6 +181,18 @@ const EXPECTED_ROUTE_ACCESS: Record<string, string> = {
   "PATCH /v2/projects/:projectId/members/:userId": "admin:project",
   // 移除别人要管理员（服务层 403）；自己退出成员即可。
   "DELETE /v2/projects/:projectId/members/:userId": "member:project",
+  // 项目邀请与邀请链接（项目邀请 4.1 / 4.2）：项目侧管理类走 admin:project，个人侧与链接预览 / 加入走 user。
+  "GET /v2/projects/:projectId/invitations": "admin:project",
+  "POST /v2/projects/:projectId/invitations": "admin:project",
+  "DELETE /v2/projects/:projectId/invitations/:invitationId": "admin:project",
+  "GET /v2/me/invitations": "user",
+  "POST /v2/me/invitations/:invitationId/accept": "user",
+  "POST /v2/me/invitations/:invitationId/decline": "user",
+  "GET /v2/projects/:projectId/invite-link": "admin:project",
+  "POST /v2/projects/:projectId/invite-link": "admin:project",
+  "DELETE /v2/projects/:projectId/invite-link": "admin:project",
+  "GET /v2/invite-links/:code": "user",
+  "POST /v2/invite-links/:code/join": "user",
   // 运维账号（团队运维账号 4.5）：登记、修改、删除、分配是管理类；取凭据要被分配或是管理员、使用记录只看 / 只补自己的（服务层收窄）。
   "GET /v2/ops/transport": "user",
   "GET /v2/projects/:projectId/ops-accounts": "member:project",
@@ -252,7 +265,7 @@ describe("路由的访问声明（K1）", () => {
     const server = await buildHttpServer({
       config: stubConfig(),
       database: { query: vi.fn().mockResolvedValue({ rows: [] }) } as unknown as Database,
-      auth: {} as AuthService,
+      auth: { tokenVersion: async () => 0 } as unknown as AuthService,
       collaboration: {} as CollaborationService,
       attachments: { close: vi.fn().mockResolvedValue(undefined) } as unknown as AttachmentService,
       artifactVersions: {} as ArtifactVersionService,
@@ -830,6 +843,7 @@ function fillParams(url: string, locator: ProjectLocator, resourceId: string, us
     userId,
     fileId: randomUUID(),
     messageId: randomUUID(),
+    invitationId: randomUUID(),
   };
   return url.replace(/:([A-Za-z]+)/gu, (_match, name: string) => {
     if (name === locatorParam) return resourceId;

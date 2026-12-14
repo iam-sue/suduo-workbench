@@ -39,12 +39,15 @@ export function MobileTopBar({
   onScrollToTop,
   attentionCount,
   onAttentionClick,
+  invitationsCount,
 }: {
   onOpenDrawer(): void;
   onScrollToTop(): void;
   /** 「需要我」铃铛数字（数字接口在后续分片接入，不传或 0 时不显示角标）。 */
   attentionCount?: number;
   onAttentionClick?: () => void;
+  /** 待接受的项目邀请数量：非 0 时在菜单按钮上加提示点，打开抽屉即可处理。 */
+  invitationsCount?: number;
 }) {
   const t = useT();
   const mobile = t.shell.mobile;
@@ -107,9 +110,16 @@ export function MobileTopBar({
             aria-label={mobile.openNav}
             data-testid="mobile-topbar-menu"
             onClick={onOpenDrawer}
-            className="inline-flex size-11 shrink-0 items-center justify-center rounded-sm text-foreground outline-none transition-colors active:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative inline-flex size-11 shrink-0 items-center justify-center rounded-sm text-foreground outline-none transition-colors active:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           >
             <MenuIcon className="size-5" aria-hidden="true" />
+            {invitationsCount !== undefined && invitationsCount > 0 ? (
+              <span
+                aria-hidden="true"
+                data-testid="mobile-topbar-invitations-dot"
+                className="absolute top-2 right-2 size-2 rounded-full bg-primary"
+              />
+            ) : null}
           </button>
         )}
 

@@ -69,7 +69,7 @@ beforeAll(async () => {
   server = await buildHttpServer({
     config: testConfig(storageRoot),
     database,
-    auth: {} as AuthService,
+    auth: { tokenVersion: async () => 0 } as unknown as AuthService,
     collaboration: new CollaborationService(new CollaborationRepository(database)),
     attachments,
     artifactVersions: new ArtifactVersionService(artifactRepository),

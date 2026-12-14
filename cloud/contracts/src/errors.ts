@@ -30,6 +30,14 @@ export const REQUIREMENTS_V2_ERROR_CODES = [
    * `corrupted` 存的密文损坏了。
    */
   "OPS_SECRET_UNREADABLE",
+  /** 站内邀请不是发给自己的、不存在、已撤回 / 已拒绝 / 已接受，或项目已归档（404，项目邀请 R3、R7）。 */
+  "INVITATION_INVALID",
+  /** 邀请链接无效、已作废或项目已归档（404，项目邀请 R3、R7）。 */
+  "INVITE_LINK_INVALID",
+  /** 登录 / 注册 / 改密码尝试太频繁（429，项目邀请 R9）：`details.retryAfterSeconds`，响应头同时带 `Retry-After`。 */
+  "AUTH_RATE_LIMITED",
+  /** 改密码时当前密码不对（400，项目邀请 R10）。 */
+  "PASSWORD_INCORRECT",
   "INTERNAL_ERROR",
 ] as const;
 

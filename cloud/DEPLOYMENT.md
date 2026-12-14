@@ -133,6 +133,8 @@ services:
 
 Then apply it with `sudo ./scripts/suduo-cloud.sh stop && sudo ./scripts/suduo-cloud.sh start`.
 
+When running behind a reverse proxy, also set `REQUIREMENTS_TRUST_PROXY` in `server/.env` (default `false`) so login and registration rate limiting uses each client's real IP from `X-Forwarded-For` instead of treating every user as the proxy's address. Set it to `true` (or `1`) for a single reverse proxy so only the closest hop is trusted and clients cannot spoof leftmost `X-Forwarded-For` entries; if traffic passes through multiple proxies (for example a CDN in front of Nginx), set it to the number of proxy hops (such as `2`). Only enable this when the service port is reachable exclusively through your reverse proxy.
+
 ### Ops accounts
 
 Project admins can register MySQL, SSH and similar ops accounts in SuDuo and assign them to members. Their passwords and private keys are stored in the cloud database, so keep three things in mind when you deploy.
@@ -254,6 +256,8 @@ Only the registry is stored; the Node.js and PostgreSQL versions stay in `server
 ## Configuration
 
 `server/.env` holds all settings; [`server/.env.example`](server/.env.example) documents every key. After editing it, apply the change with `sudo ./scripts/suduo-cloud.sh stop && sudo ./scripts/suduo-cloud.sh start`. The data lives in three Docker volumes: `requirements_postgres_data`, `requirements_attachments` and `requirements_room_files` (prefixed with `suduo-requirements-service_`).
+
+- `REQUIREMENTS_TRUST_PROXY` (default `false`): accepts `false`, `true`, or a positive integer. Set to `true` (equivalent to `1`) when behind a single reverse proxy (such as Nginx or Caddy) that sets `X-Forwarded-For`; set to the hop count (for example `2`) when behind multiple proxy layers (such as CDN + Nginx). Without it, login and registration rate limiting sees the proxy's address for every client and counts all users together. Leave it `false` when clients connect directly so forged `X-Forwarded-For` headers are ignored.
 
 ### Without the script
 

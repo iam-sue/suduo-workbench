@@ -12,6 +12,7 @@ import {
   EXTERNAL_BOARD_AUDIT_ACTIONS,
   EXTERNAL_ITEM_ACTIVITY_ACTIONS,
   PROJECT_MEMBER_AUDIT_ACTIONS,
+  PROJECT_INVITATION_AUDIT_ACTIONS,
   OPS_ACCOUNT_AUDIT_ACTIONS,
   OPS_USAGE_FINAL_STATUSES,
   truncateOpsText,
@@ -179,6 +180,8 @@ describe("评论文件", () => {
       "project_playbook_v1",
       "session_shares_v1",
       "room_share_cards_v1",
+      "project_invitations_v1",
+      "account_security_v1",
     ]);
     expectTypeOf<{ fileIds: string[] }>().toMatchTypeOf<CreateCommentRequest>();
     expectTypeOf<CommentDto["files"]>().toEqualTypeOf<CommentFileDto[] | undefined>();
@@ -196,7 +199,13 @@ describe("活动时间线", () => {
       ...EXTERNAL_BOARD_AUDIT_ACTIONS,
       ...PROJECT_MEMBER_AUDIT_ACTIONS,
       ...OPS_ACCOUNT_AUDIT_ACTIONS,
+      ...PROJECT_INVITATION_AUDIT_ACTIONS,
     ]);
+    // 项目邀请的动作同样不进 /v2/audit 的契约动作表与需求活动时间线。
+    for (const action of PROJECT_INVITATION_AUDIT_ACTIONS) {
+      expect(AUDIT_ACTIONS).not.toContain(action);
+      expect(REQUIREMENT_ACTIVITY_ACTIONS).not.toContain(action);
+    }
     // 运维账号的动作同样不进需求活动时间线。
     for (const action of OPS_ACCOUNT_AUDIT_ACTIONS) expect(REQUIREMENT_ACTIVITY_ACTIONS).not.toContain(action);
     // 项目成员变动（项目成员与角色 4.8）同房间动作：不进 /v2/audit 的契约动作表（带 resourceType=project_member 时才返回），也不进需求活动时间线。

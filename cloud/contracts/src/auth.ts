@@ -37,4 +37,6 @@ export interface UserListItemDto extends UserSummaryDto {
 /** `GET /v2/users`：全部已注册的用户，按显示名排序；供「添加成员」搜索（负责人、拉人的候选改用项目成员，K7）。 */
 export interface ListUsersResponse {
   items: UserListItemDto[];
+  /** 带 q / limit / cursor 搜索分页时的下一页游标（项目邀请）；旧行为为 null，较早的云端不返回。 */
+  nextCursor?: string | null;
 }

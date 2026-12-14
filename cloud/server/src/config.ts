@@ -39,6 +39,11 @@ export interface RequirementsServiceConfig {
   opsSecretKey?: Buffer;
   /** 部署方显式放开：运维凭据也可以经明文 HTTP 传输（`REQUIREMENTS_OPS_ALLOW_HTTP`，缺省 false，K13）。 */
   opsAllowHttp?: boolean;
+  /**
+   * 信任的反向代理跳数（`REQUIREMENTS_TRUST_PROXY`，缺省 false）：
+   * `false` 不信任转发头；`true` 等价 1（只信任最近一跳代理）；正整数表示信任的代理跳数。
+   */
+  trustProxy?: boolean | number;
 }
 
 export function loadConfig(
@@ -118,6 +123,7 @@ export function loadConfig(
     version: resolveServiceVersion(environment),
     ...opsSecretKey(environment["REQUIREMENTS_OPS_SECRET_KEY"]),
     opsAllowHttp: boolean(environment, "REQUIREMENTS_OPS_ALLOW_HTTP", false),
+    trustProxy: trustProxy(environment, "REQUIREMENTS_TRUST_PROXY"),
   };
 }
 
@@ -213,6 +219,21 @@ function boolean(
   if (raw === "true") return true;
   if (raw === "false") return false;
   throw new Error(`${name} must be true or false`);
+}
+
+/**
+ * 解析反向代理信任跳数（`REQUIREMENTS_TRUST_PROXY`）：
+ * 接受 `false` / `true` / 正整数；`true` 等价 1（只信任最近一跳，避免客户端伪造 X-Forwarded-For 最左端地址）。
+ */
+function trustProxy(environment: NodeJS.ProcessEnv, name: string): false | number {
+  const raw = environment[name]?.trim();
+  if (raw === undefined || raw === "" || raw === "false") return false;
+  if (raw === "true") return 1;
+  if (/^[1-9]\d*$/u.test(raw)) {
+    const hops = Number(raw);
+    if (Number.isSafeInteger(hops) && hops >= 1) return hops;
+  }
+  throw new Error(`${name} must be false, true, or a positive integer`);
 }
 
 function durationSeconds(raw: string): number {

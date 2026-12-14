@@ -135,6 +135,10 @@ import { registerLarkRoutes, type LarkRouteDependencies } from "./routes/lark-ro
 import { registerLarkBoardRoutes, type LarkBoardRouteDependencies } from "./routes/lark-board-routes.js";
 import { registerChangeProposalRoutes, type ChangeProposalRouteDependencies } from "./routes/change-proposals-routes.js";
 import { registerOpsRoutes, type OpsRouteDependencies } from "./routes/ops-routes.js";
+import {
+  registerProjectInvitationsRoutes,
+  type ProjectInvitationsRouteDependencies,
+} from "./routes/project-invitations-routes.js";
 import { registerCapabilitiesRoutes, SKILL_BODY_LIMIT, type CapabilitiesRouteDependencies } from "./routes/capabilities-routes.js";
 import { MCP_ENDPOINT_PATH, registerMcpEndpoint, type McpToolHost } from "../mcp/mcp-endpoint.js";
 import type { ToolTokenRegistry } from "../mcp/tool-tokens.js";
@@ -206,6 +210,7 @@ export interface HttpServerDependencies
     LarkBoardRouteDependencies,
     ChangeProposalRouteDependencies,
     OpsRouteDependencies,
+    ProjectInvitationsRouteDependencies,
     CapabilitiesRouteDependencies,
     McpRouteDependencies,
     LocalDirectoryRouteDependencies,
@@ -564,6 +569,7 @@ export function buildHttpServer(
   registerLarkBoardRoutes(server, dependencies);
   registerChangeProposalRoutes(server, dependencies);
   registerOpsRoutes(server, dependencies);
+  registerProjectInvitationsRoutes(server, dependencies);
   registerCapabilitiesRoutes(server, dependencies);
   if (dependencies.mcp) {
     registerMcpRoutes(server, { mcp: dependencies.mcp });
@@ -1280,6 +1286,11 @@ function registerRequirementsV2Routes(
     return reply.code(204).send();
   });
 
+  server.post("/api/v2/auth/password", async (request, reply) => {
+    void reply.header("Cache-Control", "no-store");
+    return service.changePassword(requireObject(request.body));
+  });
+
   server.get("/api/v2/auth/me", async () => service.me());
 
   server.get("/api/v2/projects", async (request) =>
@@ -1332,7 +1343,9 @@ function registerRequirementsV2Routes(
       ),
   );
 
-  server.get("/api/v2/users", async () => service.listUsers());
+  server.get("/api/v2/users", async (request) =>
+    service.listUsers(requirementsCursorQuery(request.query, ["q"])),
+  );
 
   // 项目成员（项目成员与角色 4.1，技术设计 4.4）：一比一转发；加人新加入 201、已是成员改角色 200，退出 / 移除 204。
   server.get<{ Params: { projectId: string } }>(

@@ -1,4 +1,4 @@
-import type { ProjectMemberDto, ProjectRole, UserSummaryDto } from "@suduo/cloud-contracts";
+import type { ProjectJoinMethod, ProjectMemberDto, ProjectRole, UserSummaryDto } from "@suduo/cloud-contracts";
 import { notFound } from "../application/errors.js";
 import type { Database, QueryExecutor } from "./database.js";
 
@@ -8,6 +8,7 @@ interface MemberRow {
   display_name: string;
   role: ProjectRole;
   added_by_user: UserSummaryDto | null;
+  join_method: ProjectJoinMethod;
   created_at: Date;
   updated_at: Date;
 }
@@ -21,6 +22,7 @@ const MEMBER_SELECT = `
     CASE WHEN adder.id IS NULL THEN NULL
       ELSE json_build_object('id', adder.id, 'displayName', adder.display_name)
     END AS added_by_user,
+    pm.join_method,
     pm.created_at,
     pm.updated_at
   FROM project_members pm
@@ -50,12 +52,17 @@ export class ProjectMemberRepository {
   }
 
   /**
-   * 锁住项目行：同一项目的成员变动依次进行，「最后一位管理员」的判断不会被并发的两次降级 / 移除同时绕过（需求 R3）。
-   * 只为 R3 服务，不做别的拒绝。用 FOR NO KEY UPDATE（同 external-item-repository 取号）：不挡新建需求、讨论等引用这个项目的外键锁。
+   * 锁住项目行：同一项目的成员变动与邀请操作依次进行，「最后一位管理员」与「归档项目」的判断不会被并发绕过（需求 R3、R7）。
+   * 用 FOR NO KEY UPDATE（同 external-item-repository 取号）：不挡新建需求、讨论等引用这个项目的外键锁。
    */
-  async lockProject(executor: QueryExecutor, projectId: string): Promise<void> {
-    const result = await executor.query("SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE", [projectId]);
-    if (result.rowCount === 0) throw notFound("Project");
+  async lockProject(executor: QueryExecutor, projectId: string): Promise<{ isArchived: boolean }> {
+    const result = await executor.query<{ is_archived: boolean }>(
+      "SELECT is_archived FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+      [projectId],
+    );
+    const row = result.rows[0];
+    if (row === undefined) throw notFound("Project");
+    return { isArchived: row.is_archived };
   }
 
   async adminCount(executor: QueryExecutor, projectId: string): Promise<number> {
@@ -74,11 +81,25 @@ export class ProjectMemberRepository {
 
   async insert(
     executor: QueryExecutor,
-    input: { projectId: string; userId: string; role: ProjectRole; addedBy: string | null },
+    input: {
+      projectId: string;
+      userId: string;
+      role: ProjectRole;
+      addedBy: string | null;
+      joinMethod?: ProjectJoinMethod;
+      inviteLinkId?: string | null;
+    },
   ): Promise<void> {
     await executor.query(
-      "INSERT INTO project_members (project_id, user_id, role, added_by) VALUES ($1, $2, $3, $4)",
-      [input.projectId, input.userId, input.role, input.addedBy],
+      "INSERT INTO project_members (project_id, user_id, role, added_by, join_method, invite_link_id) VALUES ($1, $2, $3, $4, $5, $6)",
+      [
+        input.projectId,
+        input.userId,
+        input.role,
+        input.addedBy,
+        input.joinMethod ?? "direct",
+        input.inviteLinkId ?? null,
+      ],
     );
   }
 
@@ -103,5 +124,6 @@ function mapMember(row: MemberRow): ProjectMemberDto {
     addedBy: row.added_by_user,
     addedAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+    joinMethod: row.join_method,
   };
 }

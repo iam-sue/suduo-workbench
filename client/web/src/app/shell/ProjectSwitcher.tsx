@@ -1,5 +1,5 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { ArchiveIcon, CheckIcon, ChevronsUpDownIcon, FolderCogIcon, PlusIcon } from "lucide-react";
+import { ArchiveIcon, CheckIcon, ChevronsUpDownIcon, FolderCogIcon, Link2Icon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import type { RequirementsProjectDto } from "../../api/client.js";
 import {
@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { useT } from "../../i18n/provider.js";
 import { useLayoutTier } from "../../ui/layout-tier.js";
 import { sessionFilterParam, sessionSourceParam, type SessionFilter } from "../../features/sessions/session-list.js";
+import { useCloudFeature } from "../../features/requirements/cloud-features.js";
 import { rememberProjectId, useCurrentProject } from "../project-context.js";
 import { requestProjectAction } from "./shell-actions.js";
 
@@ -62,7 +63,9 @@ function sessionsFilterOnly(search: { filter?: string; source?: string }): {
 
 export function ProjectSwitcher({ collapsed, onSelect }: { collapsed: boolean; onSelect?: () => void }) {
   const navigate = useNavigate();
-  const text = useT().shell.projectSwitcher;
+  const t = useT();
+  const text = t.shell.projectSwitcher;
+  const invitationsSupported = useCloudFeature("project_invitations_v1");
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { project, projects, isLoading } = useCurrentProject();
   const [open, setOpen] = useState(false);
@@ -88,8 +91,8 @@ export function ProjectSwitcher({ collapsed, onSelect }: { collapsed: boolean; o
     }
   };
 
-  /** 新建项目与项目设置都由外壳对话框处理，在任何页面都能直接打开。 */
-  const runAction = (action: "create" | "manage") => {
+  /** 新建项目、用邀请链接加入与项目设置都由外壳对话框处理，在任何页面都能直接打开。 */
+  const runAction = (action: "create" | "manage" | "join-link") => {
     setOpen(false);
     onSelect?.();
     requestProjectAction(action);
@@ -132,6 +135,17 @@ export function ProjectSwitcher({ collapsed, onSelect }: { collapsed: boolean; o
             <PlusIcon />
             {text.newProject}
           </CommandItem>
+          {invitationsSupported ? (
+            <CommandItem
+              value={t.projectInvitations.joinLink.menuItem}
+              onSelect={() => runAction("join-link")}
+              className={phone ? "min-h-11" : undefined}
+              data-testid="project-switcher-join-link"
+            >
+              <Link2Icon />
+              {t.projectInvitations.joinLink.menuItem}
+            </CommandItem>
+          ) : null}
           {project === null ? null : (
             <CommandItem value={text.manage} onSelect={() => runAction("manage")} className={phone ? "min-h-11" : undefined}>
               <FolderCogIcon />

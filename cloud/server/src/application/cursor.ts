@@ -55,3 +55,36 @@ export function decodeCursor(
 export function pageLimit(limit: number | undefined): number {
   return limit ?? 50;
 }
+
+/** 全站用户列表（按 display_name ASC, id ASC）的游标位置。 */
+export interface UserCursorPosition {
+  displayName: string;
+  id: string;
+}
+
+const CURSOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export function encodeUserCursor(position: UserCursorPosition): string {
+  return Buffer.from(JSON.stringify(position), "utf8").toString("base64url");
+}
+
+export function decodeUserCursor(cursor: string | undefined): UserCursorPosition | null {
+  if (cursor === undefined) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(cursor, "base64url").toString("utf8"),
+    ) as Partial<UserCursorPosition>;
+    if (
+      typeof parsed.displayName !== "string" ||
+      typeof parsed.id !== "string" ||
+      !CURSOR_UUID.test(parsed.id)
+    ) {
+      throw new Error("invalid user cursor payload");
+    }
+    return { displayName: parsed.displayName, id: parsed.id };
+  } catch (error) {
+    throw new ApplicationError(400, "VALIDATION_ERROR", "Invalid pagination cursor", undefined, {
+      cause: error,
+    });
+  }
+}

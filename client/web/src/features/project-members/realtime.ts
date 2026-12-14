@@ -35,3 +35,12 @@ export async function onMembersChanged(queryClient: QueryClient, event: Requirem
     showMessage(text.added(after.name), "info");
   }
 }
+
+/**
+ * 推来 `project.invitations_changed`（项目邀请与公网开放基本防护 4.1 / 4.2）：
+ * 重取这个项目的待接受邀请列表与邀请链接；接受邀请后的成员名单变动由 `project.members_changed` 刷新。
+ */
+export function onInvitationsChanged(queryClient: QueryClient, event: Pick<RequirementsEventDto, "projectId">): void {
+  void queryClient.invalidateQueries({ queryKey: projectMemberKeys.invitations(event.projectId) });
+  void queryClient.invalidateQueries({ queryKey: projectMemberKeys.inviteLink(event.projectId) });
+}

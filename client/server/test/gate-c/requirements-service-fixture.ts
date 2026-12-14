@@ -61,7 +61,11 @@ import { createOpsFixture } from "./ops-fixture.js";
  * 不能用测试专用短字符串绕过真实 BFF 的 safeSegment / schema 校验。
  */
 /** 假云端没有实现的功能：不在 /v2/health 里声明，界面据此隐藏入口。 */
-const GATE_C_UNSUPPORTED_FEATURES: ReadonlySet<string> = new Set(["ai_collab_v1"]);
+const GATE_C_UNSUPPORTED_FEATURES: ReadonlySet<string> = new Set([
+  "ai_collab_v1",
+  "project_invitations_v1",
+  "account_security_v1",
+]);
 /** 讨论与会话互通功能标志：由 enableRoomSessionBridge / disableRoomSessionBridge 控制开关。 */
 const GATE_C_BRIDGE_FEATURES: ReadonlySet<string> = new Set(["session_shares_v1", "room_share_cards_v1"]);
 

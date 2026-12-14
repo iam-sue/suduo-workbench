@@ -5,7 +5,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Router
 import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectMemberDto, RequirementsEventDto, RoomMessageDto } from "@suduo/cloud-contracts";
+import type { ProjectInvitationDto, ProjectInviteLinkDto, ProjectMemberDto, RequirementsEventDto, RoomMessageDto } from "@suduo/cloud-contracts";
 
 const apiMocks = vi.hoisted(() => ({
   requirementsSettings: vi.fn(),
@@ -18,6 +18,12 @@ const apiMocks = vi.hoisted(() => ({
   addProjectMember: vi.fn(),
   updateProjectMember: vi.fn(),
   removeProjectMember: vi.fn(),
+  listProjectInvitations: vi.fn(),
+  createProjectInvitation: vi.fn(),
+  revokeProjectInvitation: vi.fn(),
+  getProjectInviteLink: vi.fn(),
+  createProjectInviteLink: vi.fn(),
+  revokeProjectInviteLink: vi.fn(),
   listUsers: vi.fn(),
   listRequirementsAudit: vi.fn(),
   externalBoard: vi.fn(),
@@ -52,9 +58,10 @@ import { parseRequirementsEvent } from "../src/components/requirements-v2/requir
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { LarkBoardSetting } from "../src/features/lark/board/LarkBoardSetting.js";
 import { projectAccessOf } from "../src/features/project-members/access.js";
-import { memberActivityText } from "../src/features/project-members/MembersTab.js";
+import { memberActivityText, memberJoinedText } from "../src/features/project-members/MembersTab.js";
 import { NoProjectsNotice } from "../src/features/project-members/NoProjectsNotice.js";
-import { consumeLeaving, markLeaving, useLeftProjectCheck } from "../src/features/project-members/queries.js";
+import { buildInviteLinkUrl, consumeLeaving, markLeaving, projectMemberKeys, useLeftProjectCheck } from "../src/features/project-members/queries.js";
+import { onInvitationsChanged } from "../src/features/project-members/realtime.js";
 import { AssigneeMenu } from "../src/features/requirements/components/AssigneeMenu.js";
 import { invalidateForEvent } from "../src/features/requirements/realtime.js";
 import { systemMessageText } from "../src/features/rooms/model.js";
@@ -70,8 +77,49 @@ const ME = "u-me";
 const LIN = "u-lin";
 const ZHOU = "u-zhou";
 
-function member(userId: string, displayName: string, role: "admin" | "member", addedBy: { id: string; displayName: string } | null = null): ProjectMemberDto {
-  return { userId, loginName: displayName === "阿明" ? "aming" : displayName === "小林" ? "lin" : "zhou", displayName, role, addedBy, addedAt: "2026-10-01T08:00:00.000Z", updatedAt: "2026-10-01T08:00:00.000Z" };
+function member(
+  userId: string,
+  displayName: string,
+  role: "admin" | "member",
+  addedBy: { id: string; displayName: string } | null = null,
+  joinMethod?: ProjectMemberDto["joinMethod"],
+): ProjectMemberDto {
+  return {
+    userId,
+    loginName: displayName === "阿明" ? "aming" : displayName === "小林" ? "lin" : "zhou",
+    displayName,
+    role,
+    addedBy,
+    addedAt: "2026-10-01T08:00:00.000Z",
+    updatedAt: "2026-10-01T08:00:00.000Z",
+    ...(joinMethod === undefined ? {} : { joinMethod }),
+  };
+}
+
+function invitation(patch: Partial<ProjectInvitationDto> = {}): ProjectInvitationDto {
+  return {
+    id: "inv-1",
+    projectId: "p1",
+    invitee: { id: "u-wang", displayName: "小王", loginName: "wang" },
+    role: "member",
+    invitedBy: { id: ME, displayName: "阿明" },
+    status: "pending",
+    createdAt: "2026-12-13T08:00:00.000Z",
+    updatedAt: "2026-12-13T08:00:00.000Z",
+    ...patch,
+  };
+}
+
+function inviteLink(patch: Partial<ProjectInviteLinkDto> = {}): ProjectInviteLinkDto {
+  return {
+    id: "link-1",
+    projectId: "p1",
+    code: "k3JxAbCdEfGhIjKlMnOpQrStUv",
+    createdBy: { id: ME, displayName: "阿明" },
+    createdAt: "2026-12-13T08:00:00.000Z",
+    joinedCount: 2,
+    ...patch,
+  };
 }
 
 function project(patch: Partial<RequirementsProjectDto> = {}): RequirementsProjectDto {
@@ -178,6 +226,12 @@ beforeEach(() => {
   apiMocks.addProjectMember.mockResolvedValue(member(ZHOU, "老周", "admin"));
   apiMocks.updateProjectMember.mockResolvedValue(member(LIN, "小林", "admin"));
   apiMocks.removeProjectMember.mockResolvedValue(undefined);
+  apiMocks.listProjectInvitations.mockResolvedValue({ items: [] });
+  apiMocks.createProjectInvitation.mockResolvedValue({ alreadyMember: false, invitation: invitation() });
+  apiMocks.revokeProjectInvitation.mockResolvedValue(undefined);
+  apiMocks.getProjectInviteLink.mockResolvedValue({ link: null });
+  apiMocks.createProjectInviteLink.mockResolvedValue(inviteLink());
+  apiMocks.revokeProjectInviteLink.mockResolvedValue(undefined);
   apiMocks.externalBoard.mockResolvedValue({ board: null });
   apiMocks.larkConnection.mockResolvedValue({ kind: "not_configured" });
 });
@@ -215,7 +269,7 @@ describe("项目设置 › 成员（管理员视角）", () => {
     expect(($("project-settings-archive") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("名单：显示名、登录名、角色、由谁加入；添加成员只列不在项目里的人，选角色后加入", async () => {
+  it("名单：显示名、登录名、角色、由谁加入；旧云端全量本地过滤、只有直接添加，已是成员不可选", async () => {
     await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
     await press(tab("members"));
     expect($("project-members-tab")?.dataset["myRole"]).toBe("admin");
@@ -226,12 +280,26 @@ describe("项目设置 › 成员（管理员视角）", () => {
     expect(row(LIN)?.querySelector('[data-testid="project-member-role"]')?.textContent).toBe("成员");
     expect(document.body.textContent).toContain("成员 · 2 人");
     expect($("project-members-member-note")).toBeNull();
+    // 旧云端（无 project_invitations_v1）：不显示邀请链接、待接受邀请区块与发送邀请按钮。
+    expect($("project-invite-link-open")).toBeNull();
+    expect($("project-invitations-section")).toBeNull();
 
     await click($("project-member-add"));
-    const candidates = $$("project-member-candidate").map((item) => item.dataset["userId"]);
-    expect(candidates).toEqual([ZHOU]);
+    expect(apiMocks.listUsers).toHaveBeenCalledWith();
+    expect($("project-member-invite-submit")).toBeNull();
+    expect($("project-member-add-submit")?.textContent).toBe("直接添加");
+    const candidates = $$("project-member-candidate");
+    expect(candidates.map((item) => item.dataset["userId"])).toEqual([ME, LIN, ZHOU]);
+    const linCandidate = candidates.find((item) => item.dataset["userId"] === LIN)!;
+    expect(linCandidate.dataset["alreadyMember"]).toBe("true");
+    expect(linCandidate.textContent).toContain("已是成员");
     expect(($("project-member-add-submit") as HTMLButtonElement).disabled).toBe(true);
-    await click($$("project-member-candidate")[0]);
+    // 已是成员的候选不能选。
+    await click(linCandidate);
+    expect(($("project-member-add-submit") as HTMLButtonElement).disabled).toBe(true);
+
+    const zhouCandidate = candidates.find((item) => item.dataset["userId"] === ZHOU)!;
+    await click(zhouCandidate);
     await click(Array.from($("project-member-add-role")!.querySelectorAll("button")).find((button) => button.textContent === "管理员"));
     apiMocks.listProjectMembers.mockResolvedValue({ items: [member(ME, "阿明", "admin"), member(ZHOU, "老周", "admin", { id: ME, displayName: "阿明" }), member(LIN, "小林", "member")] });
     await click($("project-member-add-submit"));
@@ -240,7 +308,7 @@ describe("项目设置 › 成员（管理员视角）", () => {
     expect(toastTexts(toastMocks.success)).toContain("已把 老周 加为管理员");
   });
 
-  it("添加成员按显示名或登录名搜：候选显示登录名", async () => {
+  it("添加成员按显示名或登录名搜（旧云端本地过滤）：候选显示登录名", async () => {
     apiMocks.listUsers.mockResolvedValue({
       items: [
         { id: ME, displayName: "阿明", loginName: "aming" },
@@ -252,8 +320,8 @@ describe("项目设置 › 成员（管理员视角）", () => {
     await press(tab("members"));
     await click($("project-member-add"));
     const candidates = () => $$("project-member-candidate").map((item) => item.dataset["userId"]);
-    expect(candidates()).toEqual([ZHOU, "u-wang"]);
-    expect($$("project-member-candidate")[0]?.textContent).toContain("zhou");
+    expect(candidates()).toEqual([ME, ZHOU, "u-wang"]);
+    expect($$("project-member-candidate").find((item) => item.dataset["userId"] === ZHOU)?.textContent).toContain("zhou");
     const search = (value: string) =>
       act(async () => {
         const input = $("project-member-search") as HTMLInputElement;
@@ -574,5 +642,255 @@ describe("文字（中英）", () => {
     expect(memberActivityText({ action: "project_member.role_changed", actor, resourceId: LIN, before: snap("member"), after: snap("admin") }, zh)).toBe("阿明 把 小林 从成员改为管理员");
     expect(memberActivityText({ action: "project_member.added", actor, resourceId: LIN, before: null, after: snap("admin") }, en)).toBe("阿明 added 小林 as an admin");
     expect(memberActivityText({ action: "project_member.role_changed", actor, resourceId: LIN, before: snap("admin"), after: snap("member") }, en)).toBe("阿明 changed 小林 from admin to member");
+  });
+
+  it("成员加入说明按 joinMethod（direct / invitation / link；缺省按 direct）中英文案", () => {
+    const zh = messagesFor("zh-CN").projectMembers.tab;
+    const en = messagesFor("en").projectMembers.tab;
+    const inviter = { id: ME, displayName: "阿明" };
+    expect(memberJoinedText({ userId: LIN, addedBy: inviter }, "12月13日", zh)).toBe("12月13日 由阿明加入");
+    expect(memberJoinedText({ userId: LIN, addedBy: inviter, joinMethod: "direct" }, "12月13日", zh)).toBe("12月13日 由阿明加入");
+    expect(memberJoinedText({ userId: LIN, addedBy: inviter, joinMethod: "invitation" }, "12月13日", zh)).toBe("12月13日 接受了阿明的邀请");
+    expect(memberJoinedText({ userId: ZHOU, addedBy: inviter, joinMethod: "link" }, "12月13日", zh)).toBe("12月13日 通过邀请链接加入");
+    expect(memberJoinedText({ userId: LIN, addedBy: inviter, joinMethod: "invitation" }, "Dec 13, 2026", en)).toBe("Accepted 阿明's invitation on Dec 13, 2026");
+    expect(memberJoinedText({ userId: ZHOU, addedBy: inviter, joinMethod: "link" }, "Dec 13, 2026", en)).toBe("Joined via invite link on Dec 13, 2026");
+  });
+});
+
+describe("项目邀请与邀请链接（project_invitations_v1）", () => {
+  beforeEach(() => {
+    apiMocks.testRequirementsSettings.mockResolvedValue({
+      reachable: true,
+      features: ["project_invitations_v1"],
+      version: null,
+    });
+  });
+
+  const typeSearch = (value: string) =>
+    act(async () => {
+      const input = $("project-member-search") as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+  it("服务端搜索：输入防抖后带 q 与 limit: 20 查询，支持加载更多，已是成员标「已是成员」且不可选", async () => {
+    apiMocks.listUsers.mockImplementation(async (query: { q?: string; limit?: number; cursor?: string } = {}) => {
+      if (query.q === "小" && query.cursor === "cur-2") {
+        return { items: [{ id: "u-li", displayName: "小李", loginName: "xiaoli" }], nextCursor: null };
+      }
+      if (query.q === "小") {
+        return {
+          items: [
+            { id: LIN, displayName: "小林", loginName: "lin" },
+            { id: "u-wang", displayName: "小王", loginName: "wang" },
+          ],
+          nextCursor: "cur-2",
+        };
+      }
+      return {
+        items: [
+          { id: ME, displayName: "阿明", loginName: "aming" },
+          { id: LIN, displayName: "小林", loginName: "lin" },
+          { id: ZHOU, displayName: "老周", loginName: "zhou" },
+        ],
+        nextCursor: null,
+      };
+    });
+
+    await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+    await click($("project-member-add"));
+    expect(apiMocks.listUsers).toHaveBeenCalledWith({ limit: 20 });
+
+    apiMocks.listUsers.mockClear();
+    await typeSearch("小");
+    // 防抖期间不会立刻发请求。
+    expect(apiMocks.listUsers).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await flush();
+    expect(apiMocks.listUsers).toHaveBeenCalledWith({ q: "小", limit: 20 });
+
+    const linItem = $$("project-member-candidate").find((item) => item.dataset["userId"] === LIN)!;
+    expect(linItem.dataset["alreadyMember"]).toBe("true");
+    expect(linItem.textContent).toContain("已是成员");
+    await click(linItem);
+    expect(($("project-member-add-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(($("project-member-invite-submit") as HTMLButtonElement).disabled).toBe(true);
+
+    // 下一页游标：点「加载更多」带 cursor 拉下一页并追加。
+    expect($("project-member-search-more")).not.toBeNull();
+    await click($("project-member-search-more"));
+    expect(apiMocks.listUsers).toHaveBeenCalledWith({ q: "小", limit: 20, cursor: "cur-2" });
+    expect($$("project-member-candidate").map((item) => item.dataset["userId"])).toEqual([LIN, "u-wang", "u-li"]);
+    expect($("project-member-search-more")).toBeNull();
+  });
+
+  it("发送邀请与直接添加两条路径，返回 alreadyMember: true 时提示「{名字}已是成员」", async () => {
+    await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+
+    // 1. 发送邀请
+    await click($("project-member-add"));
+    expect($("project-member-add-submit")?.textContent).toBe("直接添加");
+    expect($("project-member-invite-submit")?.textContent).toContain("发送邀请");
+    const zhouItem = () => $$("project-member-candidate").find((item) => item.dataset["userId"] === ZHOU)!;
+    await click(zhouItem());
+    await click(Array.from($("project-member-add-role")!.querySelectorAll("button")).find((button) => button.textContent === "管理员"));
+    await click($("project-member-invite-submit"));
+    expect(apiMocks.createProjectInvitation).toHaveBeenCalledWith("p1", { userId: ZHOU, role: "admin" });
+    expect(toastTexts(toastMocks.success)).toContain("已向 老周 发送管理员邀请");
+
+    // 2. alreadyMember: true 提示
+    apiMocks.createProjectInvitation.mockResolvedValueOnce({ alreadyMember: true, member: member(ZHOU, "老周", "member") });
+    await click($("project-member-add"));
+    await click(zhouItem());
+    await click($("project-member-invite-submit"));
+    expect(toastTexts(toastMocks.toast)).toContain("老周已是成员");
+
+    // 3. 直接添加
+    await click($("project-member-add"));
+    await click(zhouItem());
+    await click($("project-member-add-submit"));
+    expect(apiMocks.addProjectMember).toHaveBeenCalledWith("p1", { userId: ZHOU, role: "member" });
+    expect(toastTexts(toastMocks.success)).toContain("已把 老周 加为成员");
+  });
+
+  it("待接受的邀请区块：有邀请时管理员可见、支持撤回待接受；已拒绝无撤回；普通成员不可见", async () => {
+    const pendingItem = invitation({ id: "inv-pending", invitee: { id: "u-wang", displayName: "小王", loginName: "wang" }, status: "pending", role: "member" });
+    const declinedItem = invitation({ id: "inv-declined", invitee: { id: ZHOU, displayName: "老周", loginName: "zhou" }, status: "declined", role: "admin" });
+    apiMocks.listProjectInvitations.mockResolvedValue({ items: [pendingItem, declinedItem] });
+
+    await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+    const section = $("project-invitations-section")!;
+    expect(section).not.toBeNull();
+    expect(section.textContent).toContain("待接受的邀请 · 2");
+
+    const pendingRow = section.querySelector<HTMLElement>('[data-testid="project-invitation-row"][data-invitation-id="inv-pending"]')!;
+    expect(pendingRow.textContent).toContain("小王");
+    expect(pendingRow.textContent).toContain("wang");
+    expect(pendingRow.textContent).toContain("阿明");
+    expect(pendingRow.querySelector('[data-testid="project-invitation-status"]')?.textContent).toBe("待接受");
+    expect(pendingRow.querySelector('[data-testid="project-invitation-revoke"]')).not.toBeNull();
+
+    const declinedRow = section.querySelector<HTMLElement>('[data-testid="project-invitation-row"][data-invitation-id="inv-declined"]')!;
+    expect(declinedRow.querySelector('[data-testid="project-invitation-status"]')?.textContent).toBe("已拒绝");
+    expect(declinedRow.querySelector('[data-testid="project-invitation-revoke"]')).toBeNull();
+
+    apiMocks.listProjectInvitations.mockResolvedValue({ items: [declinedItem] });
+    await click(pendingRow.querySelector('[data-testid="project-invitation-revoke"]'));
+    expect(apiMocks.revokeProjectInvitation).toHaveBeenCalledWith("p1", "inv-pending");
+    expect(toastTexts(toastMocks.success)).toContain("已撤回对 小王 的邀请");
+    expect($$("project-invitation-row").map((el) => el.dataset["invitationId"])).toEqual(["inv-declined"]);
+
+    // 成员视角不显示邀请区块与邀请链接按钮，也不调 listProjectInvitations。
+    await act(async () => root!.unmount());
+    root = null;
+    apiMocks.listProjectInvitations.mockClear();
+    await render(<ProjectSettingsDialog project={project({ myRole: "member" })} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+    expect($("project-invitations-section")).toBeNull();
+    expect($("project-invite-link-open")).toBeNull();
+    expect(apiMocks.listProjectInvitations).not.toHaveBeenCalled();
+  });
+
+  it("邀请链接对话框：生成、完整地址拼接与复制、重新生成确认、作废确认、显示加入人数", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    apiMocks.requirementsSettings.mockResolvedValue({
+      configured: true,
+      baseUrl: "https://cloud.test/",
+      session: { user: { id: ME, displayName: "阿明", loginName: "aming", createdAt: "2026-10-01T00:00:00.000Z" }, expiresAt: "2030-01-01T00:00:00.000Z" },
+      mappingCount: 1,
+    });
+    apiMocks.getProjectInviteLink.mockResolvedValue({ link: null });
+
+    await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+    await click($("project-invite-link-open"));
+
+    const dialog = $("project-invite-link-dialog")!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain("拿到链接的人都能以「成员」加入，直到你作废它");
+    expect($("project-invite-link-create")).not.toBeNull();
+
+    // 生成链接
+    const firstLink = inviteLink({ code: "k3JxAbCdEfGhIjKlMnOpQrStUv", joinedCount: 2 });
+    apiMocks.createProjectInviteLink.mockResolvedValueOnce(firstLink);
+    apiMocks.getProjectInviteLink.mockResolvedValue({ link: firstLink });
+    await click($("project-invite-link-create"));
+    expect(apiMocks.createProjectInviteLink).toHaveBeenCalledWith("p1");
+    expect($("project-invite-link-url")?.textContent).toBe("https://cloud.test/join/k3JxAbCdEfGhIjKlMnOpQrStUv");
+    expect($("project-invite-link-meta")?.textContent).toContain("阿明");
+    expect($("project-invite-link-meta")?.textContent).toContain("已有 2 人通过它加入");
+
+    // 复制完整地址
+    await click($("project-invite-link-copy"));
+    expect(writeText).toHaveBeenCalledWith("https://cloud.test/join/k3JxAbCdEfGhIjKlMnOpQrStUv");
+    expect(toastTexts(toastMocks.success)).toContain("已复制邀请链接");
+
+    // 重新生成（需确认）
+    const nextLink = inviteLink({ id: "link-2", code: "z9YwVuTsRqPoNmLkJiHgFeDcBa", joinedCount: 0 });
+    apiMocks.createProjectInviteLink.mockClear();
+    apiMocks.createProjectInviteLink.mockResolvedValueOnce(nextLink);
+    apiMocks.getProjectInviteLink.mockResolvedValue({ link: nextLink });
+    await click($("project-invite-link-regenerate"));
+    expect(apiMocks.createProjectInviteLink).not.toHaveBeenCalled();
+    expect($("confirm-dialog")?.textContent).toContain("旧链接会立刻失效");
+    await click($("confirm-dialog")!.querySelector('button[data-variant="danger"]'));
+    expect(apiMocks.createProjectInviteLink).toHaveBeenCalledWith("p1");
+    expect($("project-invite-link-url")?.textContent).toBe("https://cloud.test/join/z9YwVuTsRqPoNmLkJiHgFeDcBa");
+    expect($("project-invite-link-meta")?.textContent).toContain("已有 0 人通过它加入");
+
+    // 作废（需确认）
+    apiMocks.getProjectInviteLink.mockResolvedValue({ link: null });
+    await click($("project-invite-link-revoke"));
+    expect(apiMocks.revokeProjectInviteLink).not.toHaveBeenCalled();
+    expect($("confirm-dialog")?.textContent).toContain("作废邀请链接");
+    await click($("confirm-dialog")!.querySelector('button[data-variant="danger"]'));
+    expect(apiMocks.revokeProjectInviteLink).toHaveBeenCalledWith("p1");
+    expect($("project-invite-link-create")).not.toBeNull();
+    expect($("project-invite-link-url")).toBeNull();
+  });
+
+  it("成员行在界面上按 joinMethod 显示三种加入说明", async () => {
+    apiMocks.listProjectMembers.mockResolvedValue({
+      items: [
+        member(ME, "阿明", "admin", null, "direct"),
+        member(LIN, "小林", "member", { id: ME, displayName: "阿明" }, "invitation"),
+        member(ZHOU, "老周", "member", { id: ME, displayName: "阿明" }, "link"),
+      ],
+    });
+    await render(<ProjectSettingsDialog project={project()} open onOpenChange={() => undefined} />);
+    await press(tab("members"));
+    expect(row(LIN)?.textContent).toContain("接受了阿明的邀请");
+    expect(row(ZHOU)?.textContent).toContain("通过邀请链接加入");
+  });
+
+  it("buildInviteLinkUrl 去掉末尾斜杠并保留路径前缀", () => {
+    expect(buildInviteLinkUrl("https://suduo.example.com/", "abc123")).toBe("https://suduo.example.com/join/abc123");
+    expect(buildInviteLinkUrl("https://example.com/suduo/", "abc123")).toBe("https://example.com/suduo/join/abc123");
+  });
+
+  it("实时 project.invitations_changed：解析认得该事件并重取邀请列表与邀请链接", async () => {
+    const event: RequirementsEventDto = {
+      id: "e-inv-1",
+      type: "project.invitations_changed",
+      projectId: "p1",
+      userId: ZHOU,
+      occurredAt: "2026-12-14T00:00:00.000Z",
+    };
+    expect(parseRequirementsEvent(JSON.stringify(event))).toMatchObject({ type: "project.invitations_changed", projectId: "p1", userId: ZHOU });
+
+    await render(<div />);
+    queryClient!.setQueryData(projectMemberKeys.invitations("p1"), { items: [] });
+    queryClient!.setQueryData(projectMemberKeys.inviteLink("p1"), { link: null });
+    queryClient!.setQueryData(projectMemberKeys.list("p1"), { legacy: false, items: [] });
+    onInvitationsChanged(queryClient!, event);
+    expect(queryClient!.getQueryState(projectMemberKeys.invitations("p1"))?.isInvalidated).toBe(true);
+    expect(queryClient!.getQueryState(projectMemberKeys.inviteLink("p1"))?.isInvalidated).toBe(true);
+    expect(queryClient!.getQueryState(projectMemberKeys.list("p1"))?.isInvalidated).toBe(false);
   });
 });

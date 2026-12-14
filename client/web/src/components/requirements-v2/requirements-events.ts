@@ -25,7 +25,8 @@ export function parseRequirementsEvent(value: string): RequirementsEventDto | nu
         event.type !== "external_board.changed" &&
         event.type !== "external_item.changed" &&
         event.type !== "project.members_changed" &&
-        event.type !== "ops_accounts.changed")
+        event.type !== "ops_accounts.changed" &&
+        event.type !== "project.invitations_changed")
     ) {
       return null;
     }

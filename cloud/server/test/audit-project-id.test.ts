@@ -22,6 +22,8 @@ import {
   type ExternalItemDto,
   type OpsAccountDto,
   type ProjectExternalBoardDto,
+  type ProjectInvitationDto,
+  type ProjectInviteLinkDto,
   type PublishRoomShareCardResponse,
   type RoomDto,
   type RoomShareCardDto,
@@ -96,7 +98,7 @@ beforeAll(async () => {
   server = await buildHttpServer({
     config: testConfig(storageRoot),
     database,
-    auth: {} as AuthService,
+    auth: { tokenVersion: async () => 0 } as unknown as AuthService,
     collaboration: new CollaborationService(new CollaborationRepository(database)),
     attachments,
     artifactVersions: new ArtifactVersionService(artifactRepository),
@@ -158,6 +160,8 @@ describe("审计项目归属与写入完备性", () => {
     let externalItem: ExternalItemDto | undefined;
     let proposal: ChangeProposalDto | undefined;
     let opsAccount: OpsAccountDto | undefined;
+    let invitation: ProjectInvitationDto | undefined;
+    let inviteLink: ProjectInviteLinkDto | undefined;
 
     const cases: Record<RecordedAuditAction, AuditCase> = {
       "project.created": {
@@ -859,6 +863,142 @@ describe("审计项目归属与写入完备性", () => {
       "ops_account.unassigned": {
         invoke: async () => [await assignmentCase(actorId, required(opsAccount, "运维账号"), [], "ops_account.unassigned")],
       },
+      // 项目邀请与邀请链接（项目邀请）：发出、撤回、拒绝与链接生成 / 作废（不记链接码）。
+      "project_invitation.sent": {
+        invoke: async () => {
+          const inviteeId = await createExtraUser("audit-invitee-1", "Audit Invitee 1");
+          const currentProject = required(project, "项目");
+          const response = await server.inject({
+            method: "POST",
+            url: `/v2/projects/${currentProject.id}/invitations`,
+            headers: authorization(actorId),
+            payload: { userId: inviteeId, role: "member" },
+          });
+          expect(response.statusCode, response.body).toBe(201);
+          const body = response.json<{ alreadyMember: false; invitation: ProjectInvitationDto }>();
+          invitation = body.invitation;
+          return [{
+            action: "project_invitation.sent",
+            projectId: currentProject.id,
+            resourceType: "project_invitation",
+            resourceId: invitation.id,
+            before: null,
+            after: { inviteeId, inviteeDisplayName: "Audit Invitee 1", role: "member", status: "pending" },
+          }];
+        },
+      },
+      "project_invitation.revoked": {
+        invoke: async () => {
+          const currentInvitation = required(invitation, "站内邀请");
+          const response = await server.inject({
+            method: "DELETE",
+            url: `/v2/projects/${currentInvitation.projectId}/invitations/${currentInvitation.id}`,
+            headers: authorization(actorId),
+          });
+          expect(response.statusCode, response.body).toBe(204);
+          return [{
+            action: "project_invitation.revoked",
+            projectId: currentInvitation.projectId,
+            resourceType: "project_invitation",
+            resourceId: currentInvitation.id,
+            before: {
+              inviteeId: currentInvitation.invitee.id,
+              inviteeDisplayName: currentInvitation.invitee.displayName,
+              role: currentInvitation.role,
+              status: "pending",
+            },
+            after: {
+              inviteeId: currentInvitation.invitee.id,
+              inviteeDisplayName: currentInvitation.invitee.displayName,
+              role: currentInvitation.role,
+              status: "revoked",
+            },
+          }];
+        },
+      },
+      "project_invitation.declined": {
+        invoke: async () => {
+          const inviteeId = await createExtraUser("audit-invitee-2", "Audit Invitee 2");
+          const currentProject = required(project, "项目");
+          const sent = await server.inject({
+            method: "POST",
+            url: `/v2/projects/${currentProject.id}/invitations`,
+            headers: authorization(actorId),
+            payload: { userId: inviteeId, role: "admin" },
+          });
+          expect(sent.statusCode, sent.body).toBe(201);
+          const second = sent.json<{ alreadyMember: false; invitation: ProjectInvitationDto }>().invitation;
+          const declined = await server.inject({
+            method: "POST",
+            url: `/v2/me/invitations/${second.id}/decline`,
+            headers: authorization(inviteeId),
+          });
+          expect(declined.statusCode, declined.body).toBe(204);
+          const pendingSnapshot = {
+            inviteeId,
+            inviteeDisplayName: "Audit Invitee 2",
+            role: "admin",
+            status: "pending",
+          };
+          return [
+            {
+              action: "project_invitation.sent",
+              projectId: currentProject.id,
+              resourceType: "project_invitation",
+              resourceId: second.id,
+              before: null,
+              after: pendingSnapshot,
+            },
+            {
+              action: "project_invitation.declined",
+              projectId: currentProject.id,
+              resourceType: "project_invitation",
+              resourceId: second.id,
+              before: pendingSnapshot,
+              after: { ...pendingSnapshot, status: "declined" },
+            },
+          ];
+        },
+      },
+      "project_invite_link.created": {
+        invoke: async () => {
+          const currentProject = required(project, "项目");
+          const response = await server.inject({
+            method: "POST",
+            url: `/v2/projects/${currentProject.id}/invite-link`,
+            headers: authorization(actorId),
+          });
+          expect(response.statusCode, response.body).toBe(201);
+          inviteLink = response.json<ProjectInviteLinkDto>();
+          return [{
+            action: "project_invite_link.created",
+            projectId: currentProject.id,
+            resourceType: "project_invite_link",
+            resourceId: inviteLink.id,
+            before: null,
+            after: { linkId: inviteLink.id },
+          }];
+        },
+      },
+      "project_invite_link.revoked": {
+        invoke: async () => {
+          const currentLink = required(inviteLink, "邀请链接");
+          const response = await server.inject({
+            method: "DELETE",
+            url: `/v2/projects/${currentLink.projectId}/invite-link`,
+            headers: authorization(actorId),
+          });
+          expect(response.statusCode, response.body).toBe(204);
+          return [{
+            action: "project_invite_link.revoked",
+            projectId: currentLink.projectId,
+            resourceType: "project_invite_link",
+            resourceId: currentLink.id,
+            before: { linkId: currentLink.id },
+            after: null,
+          }];
+        },
+      },
     };
 
     for (const action of RECORDED_AUDIT_ACTIONS) {
@@ -1175,7 +1315,7 @@ async function memberCase(
     expect(added.statusCode, added.body).toBe(201);
     expectations.push({
       action: "project_member.added", projectId, resourceType: "project_member", resourceId: userId,
-      before: null, after: snapshot(userId, "member"),
+      before: null, after: { ...snapshot(userId, "member"), joinMethod: "direct" },
     });
   }
   if (kind === "removed" || kind === "left") {
@@ -1252,12 +1392,16 @@ function opsAccountAudit(account: OpsAccountDto): Record<string, unknown> {
 }
 
 async function createActor(): Promise<string> {
-  const actorId = randomUUID();
+  return createExtraUser("audit-user", "Audit User");
+}
+
+async function createExtraUser(loginName: string, displayName: string): Promise<string> {
+  const userId = randomUUID();
   await pool.query(
-    "INSERT INTO users (id, login_name, display_name, password_hash) VALUES ($1, 'audit-user', 'Audit User', 'test-password-hash')",
-    [actorId],
+    "INSERT INTO users (id, login_name, display_name, password_hash) VALUES ($1, $2, $3, 'test-password-hash')",
+    [userId, loginName, displayName],
   );
-  return actorId;
+  return userId;
 }
 
 async function createMutationRequirement(actorId: string): Promise<RequirementDto> {

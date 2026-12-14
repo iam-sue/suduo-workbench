@@ -27,13 +27,18 @@ export function LoginPage() {
           {/* 登录成功后设置刷新出会话，根路由会用 replace 跳回原先要去的页面。 */}
           <LoginForm onAuthenticated={() => undefined} />
         </div>
-        <p className="m-0 text-caption text-subtle-foreground">
-          {t.setup.login.serviceLabel}
-          <span className="font-mono">{baseUrl ?? t.setup.login.serviceNotConfigured}</span>
-          <Link to="/setup" search={{ step: 1 }} className="ml-2 text-primary-text no-underline hover:underline">
-            {t.setup.login.changeService}
-          </Link>
-        </p>
+        <div className="flex flex-col gap-1">
+          <p className="m-0 text-caption text-subtle-foreground">
+            {t.setup.login.serviceLabel}
+            <span className="font-mono">{baseUrl ?? t.setup.login.serviceNotConfigured}</span>
+            <Link to="/setup" search={{ step: 1 }} className="ml-2 text-primary-text no-underline hover:underline">
+              {t.setup.login.changeService}
+            </Link>
+          </p>
+          <p className="m-0 text-caption text-subtle-foreground" data-testid="login-invite-link-hint">
+            {t.setup.login.inviteLinkHint}
+          </p>
+        </div>
       </div>
     </main>
   );

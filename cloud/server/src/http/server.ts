@@ -5,6 +5,7 @@ import jwt from "@fastify/jwt";
 import type {
   AuthSessionDto,
   ArtifactVersionDetailDto,
+  ChangePasswordRequest,
   CreateCommentRequest,
   CreateProjectRequest,
   CreateRequirementRequest,
@@ -13,6 +14,7 @@ import type {
   ListRequirementActivityQuery,
   ListRequirementsByIdsQuery,
   ListRequirementsQuery,
+  ListUsersQuery,
   LoginRequest,
   AttachmentMutationResponse,
   PublishArtifactVersionRequest,
@@ -47,6 +49,7 @@ import { roomEventForViewer, type RoomEventRecord } from "../application/rooms/e
 import type { RoomsModule } from "../application/rooms/module.js";
 import { ProjectMembershipDirectory, type MembershipChange } from "../application/access/membership-directory.js";
 import { CROSS_ACCESS, PUBLIC_ACCESS, USER_ACCESS, admin, member } from "../application/access/route-access.js";
+import { ProjectInvitationService } from "../application/project-invitation-service.js";
 import { ProjectMemberService } from "../application/project-member-service.js";
 import { OpsAccountService } from "../application/ops/ops-account-service.js";
 import { OpsSecretBox } from "../application/ops/secret-box.js";
@@ -54,8 +57,10 @@ import { OpsTransportPolicy } from "../application/ops/transport.js";
 import type { RequirementsServiceConfig } from "../config.js";
 import type { AttachmentStorage } from "../infrastructure/attachment-storage.js";
 import type { Database } from "../infrastructure/database.js";
+import type { UserWithTokenVersion } from "../infrastructure/user-repository.js";
 import { currentSchemaVersion } from "../infrastructure/migration-runner.js";
 import { ProjectAccessRepository } from "../infrastructure/project-access-repository.js";
+import { ProjectInvitationRepository } from "../infrastructure/project-invitation-repository.js";
 import { ProjectMemberRepository } from "../infrastructure/project-member-repository.js";
 import { OpsAccountRepository } from "../infrastructure/ops-account-repository.js";
 import { installAccessGuard, projectAccess } from "./access-guard.js";
@@ -70,6 +75,7 @@ import { registerShareCardRoutes } from "./routes/share-cards-routes.js";
 import { registerCommentFileRoutes } from "./routes/comment-files-routes.js";
 import { registerAiCollabRoutes } from "./routes/ai-collab-routes.js";
 import { registerExternalBoardRoutes } from "./routes/external-board-routes.js";
+import { registerProjectInvitationRoutes } from "./routes/project-invitations-routes.js";
 import { registerProjectMemberRoutes } from "./routes/project-members-routes.js";
 import { registerOpsAccountRoutes } from "./routes/ops-accounts-routes.js";
 import type { CommentFileService } from "../application/comment-file-service.js";
@@ -79,6 +85,8 @@ import type { ExternalBoardService } from "../application/external-board-service
 interface AuthTokenClaims {
   sub: string;
   loginName: string;
+  /** 令牌版本（技术设计 T6）：改密码后加 1；旧版签发的令牌没有此字段，按 0 处理。 */
+  tv?: number;
   exp?: number;
 }
 
@@ -128,16 +136,66 @@ export async function buildHttpServer(
     externalBoards,
     logStream,
   } = dependencies;
-  const liveEventResponses = new Set<ServerResponse>();
+  interface LiveEventStream {
+    response: ServerResponse;
+    userId: string;
+    tokenVersion: number;
+  }
+  const liveEventStreams = new Map<string, Set<LiveEventStream>>();
+  const registerEventStream = (stream: LiveEventStream) => {
+    let streams = liveEventStreams.get(stream.userId);
+    if (streams === undefined) {
+      streams = new Set();
+      liveEventStreams.set(stream.userId, streams);
+    }
+    streams.add(stream);
+  };
+  const unregisterEventStream = (stream: LiveEventStream) => {
+    const streams = liveEventStreams.get(stream.userId);
+    if (streams === undefined) return;
+    streams.delete(stream);
+    if (streams.size === 0) liveEventStreams.delete(stream.userId);
+  };
+  const closeStaleEventStreams = (userId: string, minTokenVersion: number) => {
+    const streams = liveEventStreams.get(userId.toLowerCase());
+    if (streams === undefined) return;
+    for (const stream of [...streams]) {
+      if (stream.tokenVersion < minTokenVersion) {
+        stream.response.end();
+      }
+    }
+  };
   const server = Fastify({
+    // 部署在反向代理后由 REQUIREMENTS_TRUST_PROXY=true（等价 1）或正整数跳数启用；
+    // 传给 Fastify 时一律用数字跳数（不用 true），防止客户端伪造最左端 X-Forwarded-For 绕过限频。
+    trustProxy: resolveTrustProxy(config.trustProxy),
     // 任务进度 / 原因的参数取值是「字符串或数字」（`type: ["string", "number"]`）：不能写成 anyOf，
     // 开着类型强转时 anyOf 会在第一个分支把数字转成字符串。其余默认选项（强转、去掉多余字段）不变。
     ajv: { customOptions: { allowUnionTypes: true } },
     logger: config.logger || logStream !== undefined
       ? {
           redact: {
-            paths: ["req.headers.authorization", "req.body.password"],
+            paths: [
+              "req.headers.authorization",
+              "req.body.password",
+              "req.body.currentPassword",
+              "req.body.newPassword",
+            ],
             censor: "[REDACTED]",
+          },
+          serializers: {
+            req(request) {
+              const version = request.headers?.["accept-version"];
+              const remotePort = request.socket?.remotePort;
+              return {
+                method: request.method,
+                url: redactInviteCodeInUrl(request.url),
+                ...(typeof version === "string" ? { version } : {}),
+                host: request.host,
+                remoteAddress: request.ip,
+                ...(remotePort === undefined ? {} : { remotePort }),
+              };
+            },
           },
           ...(logStream === undefined ? {} : { stream: logStream }),
         }
@@ -157,7 +215,19 @@ export async function buildHttpServer(
     new OpsAccountRepository(database),
     new OpsSecretBox({ authSecret: config.authSecret, dedicatedKey: config.opsSecretKey }),
   );
-  const members = new ProjectMemberService(database, new ProjectMemberRepository(database), rooms?.shares ?? null, ops);
+  const projectMemberRepository = new ProjectMemberRepository(database);
+  const invitations = new ProjectInvitationService(
+    database,
+    new ProjectInvitationRepository(database),
+    projectMemberRepository,
+  );
+  const members = new ProjectMemberService(
+    database,
+    projectMemberRepository,
+    rooms?.shares ?? null,
+    ops,
+    invitations,
+  );
   /** 成员身份变了（已提交）：先更新实时事件的成员集合，再推 `project.members_changed`（推给项目成员与当事人）。 */
   const membersChanged = (projectId: string, userId: string, change: MembershipChange | null) => {
     if (change !== null) membership.apply(change);
@@ -191,10 +261,21 @@ export async function buildHttpServer(
         cause: error,
       });
     }
+    // 令牌版本比对（技术设计 T6）：改密码后旧令牌（含 /v2/auth/refresh）立刻失效；不带 tv 的旧令牌按 0 处理。
+    const currentVersion = await auth.tokenVersion(request.user.sub);
+    if (currentVersion === null || (request.user.tv ?? 0) !== currentVersion) {
+      throw new ApplicationError(401, "AUTH_INVALID", "Your sign-in is invalid or has expired");
+    }
   });
 
   server.setErrorHandler((error, request, reply) => {
     if (error instanceof ApplicationError) {
+      if (
+        error.code === "AUTH_RATE_LIMITED" &&
+        typeof error.details?.["retryAfterSeconds"] === "number"
+      ) {
+        reply.header("Retry-After", String(error.details["retryAfterSeconds"]));
+      }
       void reply.code(error.statusCode).send(errorResponse(error, request.id));
       return;
     }
@@ -265,8 +346,8 @@ export async function buildHttpServer(
     "/v2/auth/register",
     { config: PUBLIC_ACCESS, schema: { body: REQUIREMENTS_V2_SCHEMAS.register } },
     async (request, reply) => {
-      const user = await auth.register(request.body);
-      return reply.code(201).send(authSession(server, config, user));
+      const account = await auth.register(request.body, request.ip);
+      return reply.code(201).send(authSession(server, config, account));
     },
   );
 
@@ -274,8 +355,8 @@ export async function buildHttpServer(
     "/v2/auth/login",
     { config: PUBLIC_ACCESS, schema: { body: REQUIREMENTS_V2_SCHEMAS.login } },
     async (request) => {
-      const user = await auth.login(request.body);
-      return authSession(server, config, user);
+      const account = await auth.login(request.body, request.ip);
+      return authSession(server, config, account);
     },
   );
 
@@ -284,8 +365,30 @@ export async function buildHttpServer(
   );
 
   // 续期：用当前有效令牌换一个新令牌（本机服务在过期前 1 小时调用，共享期间保持登录）。
-  server.post("/v2/auth/refresh", { config: USER_ACCESS }, async (request) =>
-    authSession(server, config, await auth.currentUser(actorId(request))),
+  // 与改密码并发时校验查库拿到的 tokenVersion 与当前令牌一致，避免旧令牌换出新版本令牌。
+  server.post("/v2/auth/refresh", { config: USER_ACCESS }, async (request) => {
+    const account = await auth.currentUserWithTokenVersion(actorId(request));
+    if (account.tokenVersion !== (request.user.tv ?? 0)) {
+      throw new ApplicationError(401, "AUTH_INVALID", "Your sign-in is invalid or has expired");
+    }
+    return authSession(server, config, account);
+  });
+
+  // 改密码（需求 R10、技术设计 T6）：校验当前密码（错 400 PASSWORD_INCORRECT 并计入限频），
+  // 新密码保存后令牌版本 +1 并返回新会话，关闭旧令牌的实时事件流，其它设备的旧令牌随之失效。
+  server.post<{ Body: ChangePasswordRequest }>(
+    "/v2/auth/password",
+    { config: USER_ACCESS, schema: { body: REQUIREMENTS_V2_SCHEMAS.changePassword } },
+    async (request) => {
+      const account = await auth.changePassword(
+        actorId(request),
+        request.user.loginName,
+        request.body,
+        request.ip,
+      );
+      closeStaleEventStreams(account.user.id, account.tokenVersion);
+      return authSession(server, config, account);
+    },
   );
 
   server.post<{ Body: CreateProjectRequest }>(
@@ -343,12 +446,20 @@ export async function buildHttpServer(
       },
     },
     async (request) => {
-      const { project, changed } = await collaboration.updateProject(
+      const { project, changed, inviteLinkRevoked, pendingInviteeIds } = await collaboration.updateProject(
         actorId(request),
         request.params.projectId,
         request.body,
       );
-      if (changed) events.publish({ type: "project.changed", projectId: project.id });
+      if (changed) {
+        events.publish({ type: "project.changed", projectId: project.id });
+        if (inviteLinkRevoked) {
+          events.publish({ type: "project.invitations_changed", projectId: project.id });
+        }
+        for (const inviteeId of pendingInviteeIds ?? []) {
+          events.publish({ type: "project.invitations_changed", projectId: project.id, userId: inviteeId });
+        }
+      }
       return withMyRole(project, request);
     },
   );
@@ -412,8 +523,12 @@ export async function buildHttpServer(
       ),
   );
 
-  // 全站用户（「添加成员」搜索用，K7）；负责人、拉人进讨论的候选改用项目成员（GET /v2/projects/:id/members）。
-  server.get("/v2/users", { config: USER_ACCESS }, async () => collaboration.listUsers());
+  // 全站用户（「添加成员 / 邀请」搜索用，K7）：带 q / limit 时服务端搜索分页；都不带时为旧行为（上限 1000）。
+  server.get<{ Querystring: ListUsersQuery }>(
+    "/v2/users",
+    { config: USER_ACCESS, schema: { querystring: REQUIREMENTS_V2_SCHEMAS.listUsers } },
+    async (request) => collaboration.listUsers(request.query),
+  );
 
   server.get<{ Querystring: ListRequirementsByIdsQuery }>(
     "/v2/requirements",
@@ -732,6 +847,13 @@ export async function buildHttpServer(
     ...(rooms === undefined ? {} : { rooms }),
     membersChanged,
     opsAccountsChanged: (projectId) => events.publish({ type: "ops_accounts.changed", projectId }),
+    invitationsChanged: (projectId, userId) => events.publish({ type: "project.invitations_changed", projectId, userId }),
+  });
+
+  registerProjectInvitationRoutes(server, {
+    invitations,
+    events,
+    membersChanged,
   });
 
   registerOpsAccountRoutes(server, { ops, transport: new OpsTransportPolicy(config.opsAllowHttp ?? false), events });
@@ -774,8 +896,14 @@ export async function buildHttpServer(
    */
   server.get("/v2/events", { config: USER_ACCESS }, async (request, reply) => {
     const me = actorId(request);
+    const streamTokenVersion = request.user.tv ?? 0;
     // 先读「我所在的项目」再接管连接：读不出来时照常回错误，不留半开的流。
     const myProjects = await membership.acquire(me);
+    const latestVersion = await auth.tokenVersion(me);
+    if (latestVersion === null || latestVersion !== streamTokenVersion) {
+      myProjects.release();
+      throw new ApplicationError(401, "AUTH_INVALID", "Your sign-in is invalid or has expired");
+    }
     const visible = (projectId: string | null) => projectId === null || myProjects.projects.has(projectId);
     reply.hijack();
     const raw = reply.raw;
@@ -798,9 +926,17 @@ export async function buildHttpServer(
       if (raw.writableLength > SSE_MAX_BUFFERED_BYTES) raw.end();
     };
     write(`retry: 2000\nevent: ready\ndata: ${realtime === undefined ? "{}" : JSON.stringify({ epoch: realtime.epoch })}\n\n`);
-    liveEventResponses.add(raw);
+    const liveStream: LiveEventStream = {
+      response: raw,
+      userId: me.toLowerCase(),
+      tokenVersion: streamTokenVersion,
+    };
+    registerEventStream(liveStream);
     const unsubscribe = events.subscribe((event) => {
-      if (!visible(event.projectId) && !(event.type === "project.members_changed" && event.userId === me)) return;
+      const targetUser =
+        (event.type === "project.members_changed" || event.type === "project.invitations_changed") &&
+        event.userId === me;
+      if (!visible(event.projectId) && !targetUser) return;
       write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
     });
     let unsubscribeRooms = () => {};
@@ -836,15 +972,18 @@ export async function buildHttpServer(
     unsubscribe();
     unsubscribeRooms();
     myProjects.release();
-    liveEventResponses.delete(raw);
+    unregisterEventStream(liveStream);
   });
 
   server.addHook("preClose", async () => {
-    for (const response of liveEventResponses) response.end();
-    liveEventResponses.clear();
+    for (const streams of liveEventStreams.values()) {
+      for (const stream of streams) stream.response.end();
+    }
+    liveEventStreams.clear();
   });
 
   server.addHook("onClose", async () => {
+    auth.close?.();
     await rooms?.sweeper.stop();
     await attachments.close();
   });
@@ -922,20 +1061,33 @@ function closeWhenTokenExpires(
 function authSession(
   server: FastifyInstance,
   config: RequirementsServiceConfig,
-  user: Awaited<ReturnType<AuthService["currentUser"]>>,
+  account: UserWithTokenVersion,
 ): AuthSessionDto {
   const expiresAt = new Date(Date.now() + config.authTtlSeconds * 1_000);
   return {
     accessToken: server.jwt.sign({
-      sub: user.id,
-      loginName: user.loginName,
+      sub: account.user.id,
+      loginName: account.user.loginName,
+      tv: account.tokenVersion,
     }),
     tokenType: "Bearer",
     expiresAt: expiresAt.toISOString(),
-    user,
+    user: account.user,
   };
 }
 
 function isBodyTooLarge(error: unknown): boolean {
   return error !== null && typeof error === "object" && (error as { code?: unknown }).code === "FST_ERR_CTP_BODY_TOO_LARGE";
+}
+
+/** 传给 Fastify 的 trustProxy 始终为 false 或正整数跳数（`true` 折算为 1），避免信任整条 X-Forwarded-For。 */
+function resolveTrustProxy(value: boolean | number | undefined): false | number {
+  if (value === true) return 1;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1) return value;
+  return false;
+}
+
+/** 请求日志脱敏：把 `/join/:code` 与 `/v2/invite-links/:code`（含 `/join` 后缀）里的邀请链接码替换为 `<redacted>`。 */
+export function redactInviteCodeInUrl(url: string): string {
+  return url.replace(/^(\/(?:join|v2\/invite-links)\/)[^/?#]+/u, "$1<redacted>");
 }

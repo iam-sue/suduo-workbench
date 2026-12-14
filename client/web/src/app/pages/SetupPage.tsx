@@ -47,6 +47,14 @@ import { AgentLoginRow, AccessPanel } from "../../features/settings/sections/age
 import { agentStatusDetail, copyInstallCommand, STATUS_TONE, useAgentControls } from "../../features/settings/sections/AgentsSection.js";
 import { ItemList, ItemRow, StatusPill } from "../../features/settings/components/kit.js";
 import { doctorQuery } from "../../features/settings/queries.js";
+import {
+  clearPendingInviteCode,
+  normalizeServerBaseUrl,
+  parseInviteLink,
+  PendingInviteJoinDialog,
+  readPendingInviteCode,
+  savePendingInviteCode,
+} from "../../features/project-invitations/index.js";
 
 /**
  * 首启向导（需求 §4.2；Agent 接入整合 A3，D7 / 4.9）：连接团队服务（含登录）→ 选择 AI Agent（检测本机已装的，可多选）
@@ -149,6 +157,13 @@ export function SetupPage() {
           {step === 5 ? <DoneStep /> : null}
         </div>
       </main>
+      <PendingInviteJoinDialog
+        signedIn={settings?.session !== null && settings?.session !== undefined}
+        currentBaseUrl={settings?.baseUrl ?? null}
+        onJoined={(projectId) => {
+          rememberProjectId(projectId);
+        }}
+      />
     </div>
   );
 }
@@ -220,6 +235,7 @@ function ServiceForm({ initial, onDone, onCancel }: { initial: string; onDone(lo
   const [test, setTest] = useState<{ state: "idle" | "testing" | "ok" | "fail"; message?: string }>({ state: "idle" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<Failure | null>(null);
+  const [inviteDetected, setInviteDetected] = useState(false);
   const trimmed = url.trim();
 
   const runTest = async () => {
@@ -238,6 +254,10 @@ function ServiceForm({ initial, onDone, onCancel }: { initial: string; onDone(lo
     setError(null);
     try {
       const next = await api.updateRequirementsSettings(trimmed);
+      const pending = readPendingInviteCode();
+      if (pending !== null && normalizeServerBaseUrl(next.baseUrl ?? trimmed) !== normalizeServerBaseUrl(pending.baseUrl)) {
+        clearPendingInviteCode();
+      }
       queryClient.setQueryData(queryKeys.settings, next);
       onDone(next.session !== null);
     } catch (cause) {
@@ -257,7 +277,7 @@ function ServiceForm({ initial, onDone, onCancel }: { initial: string; onDone(lo
           void runTest();
         }}
       >
-        <Field label={text.urlLabel}>
+        <Field label={text.urlLabel} hint={text.inviteLinkHint}>
           <div className="flex gap-2 max-md:flex-col">
             <Input
               autoFocus
@@ -265,7 +285,20 @@ function ServiceForm({ initial, onDone, onCancel }: { initial: string; onDone(lo
               placeholder={text.urlPlaceholder}
               value={url}
               onChange={(event) => {
-                setUrl(event.target.value);
+                const raw = event.target.value;
+                const parsed = parseInviteLink(raw);
+                if (parsed !== null) {
+                  setUrl(parsed.baseUrl);
+                  savePendingInviteCode(parsed);
+                  setInviteDetected(true);
+                } else {
+                  setUrl(raw);
+                  if (inviteDetected) setInviteDetected(false);
+                  const pending = readPendingInviteCode();
+                  if (pending !== null && normalizeServerBaseUrl(raw) !== normalizeServerBaseUrl(pending.baseUrl)) {
+                    clearPendingInviteCode();
+                  }
+                }
                 setTest({ state: "idle" });
               }}
             />
@@ -274,6 +307,11 @@ function ServiceForm({ initial, onDone, onCancel }: { initial: string; onDone(lo
             </Button>
           </div>
         </Field>
+        {inviteDetected ? (
+          <p className="m-0 text-caption text-primary-text" data-testid="setup-invite-link-detected">
+            {text.inviteLinkDetected}
+          </p>
+        ) : null}
         <div aria-live="polite">
           {test.state === "ok" ? (
             <p className="m-0 flex items-center gap-1.5 text-small text-success">

@@ -35,7 +35,9 @@ const VERSION_022 = "022_ops_accounts.sql";
 const VERSION_023 = "023_project_playbook.sql";
 const VERSION_024 = "024_session_shares.sql";
 const VERSION_025 = "025_room_share_cards.sql";
-const LATEST_VERSION = VERSION_025;
+const VERSION_026 = "026_project_invitations.sql";
+const VERSION_027 = "027_account_security.sql";
+const LATEST_VERSION = VERSION_027;
 const LEGACY_MIGRATIONS = [
   "001_initial.sql",
   "002_attachments.sql",
@@ -65,6 +67,8 @@ const ALL_MIGRATIONS = [
   VERSION_023,
   VERSION_024,
   VERSION_025,
+  VERSION_026,
+  VERSION_027,
 ];
 
 describe("迁移 005 审计项目归属", () => {
@@ -826,6 +830,86 @@ describe("迁移 022 运维账号", () => {
            VALUES ($1, $2, $3, NULL, 'project_member', $2, 'project_member.added')`,
           [randomUUID(), userId, projectId],
         );
+      });
+    } finally {
+      await rm(legacyDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("026 / 027 迁移：建邀请与链接表、回填现有成员 join_method=direct、users.token_version 默认 0、扩展审计约束", async () => {
+    const legacyDirectory = await legacyMigrationsDirectory(ALL_MIGRATIONS.slice(0, ALL_MIGRATIONS.indexOf(VERSION_026)));
+    try {
+      await withTemporaryDatabase(async (pool) => {
+        await expect(runMigrations(pool, legacyDirectory)).resolves.toBe(VERSION_025);
+        const adminId = randomUUID();
+        const inviteeId = randomUUID();
+        const projectId = randomUUID();
+        await pool.query(
+          "INSERT INTO users (id, login_name, display_name, password_hash) VALUES ($1, 'm26-admin', 'Admin', 'h'), ($2, 'm26-invitee', 'Invitee', 'h')",
+          [adminId, inviteeId],
+        );
+        await pool.query(
+          "INSERT INTO projects (id, name, created_by, updated_by) VALUES ($1, '迁移 026 项目', $2, $2)",
+          [projectId, adminId],
+        );
+        await pool.query(
+          "INSERT INTO project_members (project_id, user_id, role, added_by) VALUES ($1, $2, 'admin', $2)",
+          [projectId, adminId],
+        );
+
+        await expect(runMigrations(pool)).resolves.toBe(LATEST_VERSION);
+
+        // 现有成员回填为 direct，invite_link_id 为空。
+        const existing = await pool.query<{ join_method: string; invite_link_id: string | null }>(
+          "SELECT join_method, invite_link_id FROM project_members WHERE project_id = $1 AND user_id = $2",
+          [projectId, adminId],
+        );
+        expect(existing.rows).toEqual([{ join_method: "direct", invite_link_id: null }]);
+
+        // 027：现有用户的令牌版本为 0（升级前签发、不带 tv 的令牌照常可用）。
+        const tokenVersions = await pool.query<{ token_version: number }>(
+          "SELECT token_version FROM users WHERE id = ANY($1::uuid[]) ORDER BY login_name",
+          [[adminId, inviteeId]],
+        );
+        expect(tokenVersions.rows).toEqual([{ token_version: 0 }, { token_version: 0 }]);
+
+        // 部分唯一索引：同一人同一项目最多一条 pending 邀请；已撤回后可再建。
+        const inv1 = randomUUID();
+        await pool.query(
+          "INSERT INTO project_invitations (id, project_id, invitee_id, role, invited_by, status) VALUES ($1, $2, $3, 'member', $4, 'pending')",
+          [inv1, projectId, inviteeId, adminId],
+        );
+        await expect(
+          pool.query(
+            "INSERT INTO project_invitations (id, project_id, invitee_id, role, invited_by, status) VALUES ($1, $2, $3, 'admin', $4, 'pending')",
+            [randomUUID(), projectId, inviteeId, adminId],
+          ),
+        ).rejects.toMatchObject({ constraint: "project_invitations_pending_uq" });
+
+        // 审计约束：project_invitation 与 project_invite_link 均要求 requirement_id、external_item_id 为空。
+        const linkId = randomUUID();
+        await pool.query(
+          "INSERT INTO project_invite_links (id, project_id, code, created_by) VALUES ($1, $2, $3, $4)",
+          [linkId, projectId, "a".repeat(43), adminId],
+        );
+        await pool.query(
+          `INSERT INTO audit_logs (id, actor_id, project_id, requirement_id, external_item_id, resource_type, resource_id, action)
+           VALUES ($1, $2, $3, NULL, NULL, 'project_invitation', $4, 'project_invitation.sent'),
+                  ($5, $2, $3, NULL, NULL, 'project_invite_link', $6, 'project_invite_link.created')`,
+          [randomUUID(), adminId, projectId, inv1, randomUUID(), linkId],
+        );
+        const requirementId = randomUUID();
+        await pool.query(
+          "INSERT INTO requirements (id, project_id, number, title, summary, status, created_by, updated_by) VALUES ($1, $2, 1, '需求', '', 'draft', $3, $3)",
+          [requirementId, projectId, adminId],
+        );
+        await expect(
+          pool.query(
+            `INSERT INTO audit_logs (id, actor_id, project_id, requirement_id, resource_type, resource_id, action)
+             VALUES ($1, $2, $3, $4, 'project_invitation', $5, 'project_invitation.sent')`,
+            [randomUUID(), adminId, projectId, requirementId, inv1],
+          ),
+        ).rejects.toMatchObject({ constraint: "audit_logs_requirement_scope" });
       });
     } finally {
       await rm(legacyDirectory, { recursive: true, force: true });

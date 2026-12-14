@@ -139,6 +139,8 @@ services:
 
 然后执行 `sudo ./scripts/suduo-cloud.sh stop && sudo ./scripts/suduo-cloud.sh start` 生效。
 
+部署在反向代理后面时，还要在 `server/.env` 里设置 `REQUIREMENTS_TRUST_PROXY`（默认 `false`），让登录与注册限频从 `X-Forwarded-For` 取每个客户端的真实来源地址，否则所有用户都会被算成代理的同一个地址。单层反向代理设为 `true`（等价 `1`，只信任最近一跳代理，避免客户端伪造最左端地址绕过限频）；多层代理（如 CDN + Nginx）时写代理跳数（如 `2`）。请确保服务端口只经由反向代理访问再开启这一项。
+
 ### 运维账号
 
 项目管理员可以在 SuDuo 里登记 MySQL、SSH 等运维账号并分配给成员。它们的密码和私钥存在云端数据库里，部署时要注意三件事。
@@ -260,6 +262,8 @@ SUDUO_NPM_REGISTRY=https://registry.npmmirror.com
 ## 配置
 
 所有设置都在 `server/.env` 里，每一项的说明见 [`server/.env.example`](server/.env.example)。改完后执行 `sudo ./scripts/suduo-cloud.sh stop && sudo ./scripts/suduo-cloud.sh start` 生效。数据存放在三个 Docker 卷里：`requirements_postgres_data`、`requirements_attachments`、`requirements_room_files`（前缀为 `suduo-requirements-service_`）。
+
+- `REQUIREMENTS_TRUST_PROXY`（默认 `false`）：支持 `false`、`true` 或正整数跳数。单层反向代理（如 Nginx、Caddy）后面设为 `true`（等价 `1`，只信任最近一跳）；多层代理（如 CDN + Nginx）后面写代理跳数（如 `2`）。不开启时登录 / 注册限频会把所有人算成代理的同一个地址；客户端直连时保持 `false`，避免客户端伪造请求头绕过限频。
 
 ### 不用脚本
 

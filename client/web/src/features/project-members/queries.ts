@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
 import type { ProjectMemberAuditEntryDto, ProjectMemberDto } from "@suduo/cloud-contracts";
 import { useCallback } from "react";
 import { api } from "../../api/client.js";
@@ -15,6 +15,9 @@ export const projectMemberKeys = {
   project: (projectId: string) => ["project-members", projectId] as const,
   list: (projectId: string) => ["project-members", projectId, "list"] as const,
   activity: (projectId: string) => ["project-members", projectId, "activity"] as const,
+  invitations: (projectId: string) => ["project-members", projectId, "invitations"] as const,
+  inviteLink: (projectId: string) => ["project-members", projectId, "invite-link"] as const,
+  userSearch: (q: string) => ["project-members", "user-search", q] as const,
 };
 
 /** 成员名单；较早的云端没有成员接口时为 `legacy`（那时没有成员与角色，人人都在所有项目里）。 */
@@ -45,6 +48,49 @@ export function memberActivityQuery(projectId: string) {
     },
     staleTime: 30_000,
   });
+}
+
+export const USER_SEARCH_PAGE_SIZE = 20;
+
+/** 服务端搜索全站用户（项目邀请 4.4）：按显示名 / 登录名搜索，游标翻页。 */
+export function searchUsersQuery(q: string) {
+  const normalized = q.trim().slice(0, 80);
+  return infiniteQueryOptions({
+    queryKey: projectMemberKeys.userSearch(normalized),
+    queryFn: ({ pageParam }) =>
+      api.listUsers({
+        ...(normalized === "" ? {} : { q: normalized }),
+        limit: USER_SEARCH_PAGE_SIZE,
+        ...(pageParam === null ? {} : { cursor: pageParam }),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor ?? null,
+    staleTime: 30_000,
+  });
+}
+
+/** 管理员看到的待接受与已拒绝邀请列表（项目邀请 4.1）。 */
+export function projectInvitationsQuery(projectId: string) {
+  return queryOptions({
+    queryKey: projectMemberKeys.invitations(projectId),
+    queryFn: () => api.listProjectInvitations(projectId),
+    staleTime: 30_000,
+  });
+}
+
+/** 管理员看到的当前有效邀请链接（项目邀请 4.2；没有时 link 为 null）。 */
+export function projectInviteLinkQuery(projectId: string) {
+  return queryOptions({
+    queryKey: projectMemberKeys.inviteLink(projectId),
+    queryFn: () => api.getProjectInviteLink(projectId),
+    staleTime: 30_000,
+  });
+}
+
+/** 用本机保存的服务地址和链接码拼出完整邀请地址（去掉 baseUrl 末尾多余斜杠，保留路径前缀）。 */
+export function buildInviteLinkUrl(baseUrl: string, code: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  return `${trimmed}/join/${code}`;
 }
 
 /** 负责人、拉人进讨论的候选（需求 4.5）。 */

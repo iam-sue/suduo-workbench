@@ -38,6 +38,7 @@ import {
   OPS_USAGE_FINAL_STATUSES,
   OPS_USAGE_UNEXECUTED_STATUSES,
 } from "./ops-accounts.js";
+import { INVITE_LINK_CODE_PATTERN } from "./invitations.js";
 import { PROJECT_PLAYBOOKS, PROJECT_ROLES } from "./projects.js";
 import { AGENT_KIND_PATTERN } from "./rooms.js";
 import { PROJECT_STATS_WINDOWS } from "./stats.js";
@@ -339,6 +340,60 @@ export const REQUIREMENTS_V2_SCHEMAS = {
     required: ["role"],
     properties: {
       role: { type: "string", enum: PROJECT_ROLES },
+    },
+  },
+  /** 项目邀请：发站内邀请（管理员）。 */
+  createProjectInvitation: {
+    type: "object",
+    additionalProperties: false,
+    required: ["userId", "role"],
+    properties: {
+      userId: { type: "string", format: "uuid" },
+      role: { type: "string", enum: PROJECT_ROLES },
+    },
+  },
+  projectInvitationParams: {
+    type: "object",
+    additionalProperties: false,
+    required: ["projectId", "invitationId"],
+    properties: {
+      projectId: { type: "string", format: "uuid" },
+      invitationId: { type: "string", format: "uuid" },
+    },
+  },
+  myInvitationParams: {
+    type: "object",
+    additionalProperties: false,
+    required: ["invitationId"],
+    properties: {
+      invitationId: { type: "string", format: "uuid" },
+    },
+  },
+  inviteLinkParams: {
+    type: "object",
+    additionalProperties: false,
+    required: ["code"],
+    properties: {
+      code: { type: "string", pattern: INVITE_LINK_CODE_PATTERN },
+    },
+  },
+  /** `GET /v2/users`：带 q 或 limit 时搜索分页；都不带为旧行为。 */
+  listUsers: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ...cursorProperties,
+      q: { type: "string", minLength: 1, maxLength: 80 },
+    },
+  },
+  /** 改密码：新密码与注册同口径。 */
+  changePassword: {
+    type: "object",
+    additionalProperties: false,
+    required: ["currentPassword", "newPassword"],
+    properties: {
+      currentPassword: { type: "string", minLength: 1, maxLength: 128 },
+      newPassword: { type: "string", minLength: 8, maxLength: 128 },
     },
   },
   /** 运维账号（团队运维账号 4.5）：新建。 */

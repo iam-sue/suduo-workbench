@@ -293,6 +293,17 @@ import type {
   ListSessionSharesResponse,
   PublishRoomShareCardResponse,
   RoomShareCardDto,
+  AcceptInvitationResponse,
+  ChangePasswordRequest,
+  CreateProjectInvitationRequest,
+  CreateProjectInvitationResponse,
+  GetProjectInviteLinkResponse,
+  InviteLinkPreviewDto,
+  JoinByInviteLinkResponse,
+  ListMyInvitationsResponse,
+  ListProjectInvitationsResponse,
+  ListUsersQuery,
+  ProjectInviteLinkDto,
 } from "@suduo/cloud-contracts";
 import { ROOM_FILE_MAX_BYTES } from "@suduo/cloud-contracts";
 import { isRemote, REMOTE_UPLOAD_LIMIT_BYTES } from "../app/remote.js";
@@ -517,7 +528,62 @@ export const api = {
       options.signal === undefined ? {} : { signal: options.signal },
     ),
 
-  listUsers: () => request<ListUsersResponse>("/api/v2/users"),
+  /** 全站用户：不带参数为旧行为（全部）；带 q / cursor / limit 时服务端搜索分页（云端 project_invitations_v1）。 */
+  listUsers: (query: ListUsersQuery = {}) => request<ListUsersResponse>(`/api/v2/users${queryString({ ...query })}`),
+
+  // 项目邀请（项目邀请与公网开放基本防护 4.1 / 4.2）：站内邀请与邀请链接的管理只给管理员；接受、拒绝、用链接加入是本人。
+  listProjectInvitations: (projectId: string) =>
+    request<ListProjectInvitationsResponse>(`/api/v2/projects/${encodeURIComponent(projectId)}/invitations`),
+
+  createProjectInvitation: (projectId: string, body: CreateProjectInvitationRequest) =>
+    request<CreateProjectInvitationResponse>(`/api/v2/projects/${encodeURIComponent(projectId)}/invitations`, {
+      method: "POST",
+      body,
+    }),
+
+  revokeProjectInvitation: (projectId: string, invitationId: string) =>
+    request<void>(
+      `/api/v2/projects/${encodeURIComponent(projectId)}/invitations/${encodeURIComponent(invitationId)}`,
+      { method: "DELETE", expectedStatus: 204 },
+    ),
+
+  listMyInvitations: () => request<ListMyInvitationsResponse>("/api/v2/me/invitations"),
+
+  acceptInvitation: (invitationId: string) =>
+    request<AcceptInvitationResponse>(`/api/v2/me/invitations/${encodeURIComponent(invitationId)}/accept`, {
+      method: "POST",
+    }),
+
+  declineInvitation: (invitationId: string) =>
+    request<void>(`/api/v2/me/invitations/${encodeURIComponent(invitationId)}/decline`, {
+      method: "POST",
+      expectedStatus: 204,
+    }),
+
+  getProjectInviteLink: (projectId: string) =>
+    request<GetProjectInviteLinkResponse>(`/api/v2/projects/${encodeURIComponent(projectId)}/invite-link`),
+
+  createProjectInviteLink: (projectId: string) =>
+    request<ProjectInviteLinkDto>(`/api/v2/projects/${encodeURIComponent(projectId)}/invite-link`, {
+      method: "POST",
+      expectedStatus: 201,
+    }),
+
+  revokeProjectInviteLink: (projectId: string) =>
+    request<void>(`/api/v2/projects/${encodeURIComponent(projectId)}/invite-link`, {
+      method: "DELETE",
+      expectedStatus: 204,
+    }),
+
+  previewInviteLink: (code: string) =>
+    request<InviteLinkPreviewDto>(`/api/v2/invite-links/${encodeURIComponent(code)}`),
+
+  joinByInviteLink: (code: string) =>
+    request<JoinByInviteLinkResponse>(`/api/v2/invite-links/${encodeURIComponent(code)}/join`, { method: "POST" }),
+
+  /** 改密码：成功后本机保存新登录，其它设备的登录失效（云端 account_security_v1）。 */
+  changePassword: (body: ChangePasswordRequest) =>
+    request<{ user: CurrentUserDto; expiresAt: string }>("/api/v2/auth/password", { method: "POST", body }),
 
   // 项目成员（项目成员与角色 4.1）：名单所有成员可见；加人、改角色、移除只给管理员；userId 是自己时 DELETE 为退出。
   listProjectMembers: (projectId: string) =>

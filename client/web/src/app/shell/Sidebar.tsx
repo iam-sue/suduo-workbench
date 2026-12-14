@@ -55,6 +55,7 @@ import { applyThemePreference, useThemePreference, type ThemePreference } from "
 import { useCurrentProject } from "../project-context.js";
 import { settingsQuery } from "../queries.js";
 import { larkAlert, larkConnectionQuery } from "../../features/lark/connection.js";
+import { InvitationsInboxEntry, useMyInvitations } from "../../features/project-invitations/index.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { setCommandPaletteOpen } from "./shell-actions.js";
 import { useLogout } from "./use-logout.js";
@@ -141,6 +142,8 @@ export function Sidebar({
   const unread = totalUnread(rooms.data?.items);
   // 设置 › Lark 需要动作时（需要重新登录、缺权限、应用有问题），「设置」上也带提醒点（需求 11.2 提醒规则）。
   const larkTone = larkAlert(useQuery({ ...larkConnectionQuery, enabled: user !== null }).data);
+  // 我收到的待接受项目邀请：旧云端不请求、不显示。
+  const myInvitations = useMyInvitations(user !== null);
 
   const projectLink = (
     to: "/p/$projectId/requirements" | "/p/$projectId/overview" | "/p/$projectId/rooms",
@@ -201,6 +204,16 @@ export function Sidebar({
       )}
     >
       <ProjectSwitcher collapsed={collapsed} {...(onNavigate === undefined ? {} : { onSelect: onNavigate })} />
+
+      {myInvitations.supported && myInvitations.items.length > 0 ? (
+        <InvitationsInboxEntry
+          items={myInvitations.items}
+          collapsed={collapsed}
+          mobileDrawer={mobileDrawer}
+          {...(onNavigate === undefined ? {} : { onNavigate })}
+          itemClass={itemClass(false, collapsed, mobileDrawer)}
+        />
+      ) : null}
 
       {mobileDrawer ? (
         <div className="h-2" />

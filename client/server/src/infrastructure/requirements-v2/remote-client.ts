@@ -26,6 +26,7 @@ import type {
   UpdateSessionShareRequest,
   ArtifactVersionDetailDto,
   AuthSessionDto,
+  ChangePasswordRequest,
   CompleteAgentRunRequest,
   CreateAgentShareRequestRequest,
   CreateRequirementRoomRequest,
@@ -151,6 +152,19 @@ export class RequirementsRemoteClient {
     return this.request<AuthSessionDto>("/v2/auth/login", {
       method: "POST",
       body: input,
+      ...(expectedBaseUrl === undefined ? {} : { expectedBaseUrl }),
+    });
+  }
+
+  /** 改密码：成功返回新的 AuthSessionDto（云端递增令牌版本，其它设备登录失效）。 */
+  async changePassword(
+    input: ChangePasswordRequest,
+    expectedBaseUrl?: string,
+  ): Promise<AuthSessionDto> {
+    return this.request<AuthSessionDto>("/v2/auth/password", {
+      method: "POST",
+      body: input,
+      authenticated: true,
       ...(expectedBaseUrl === undefined ? {} : { expectedBaseUrl }),
     });
   }
@@ -373,8 +387,8 @@ export class RequirementsRemoteClient {
     );
   }
 
-  listUsers(): Promise<ListUsersResponse> {
-    return this.request<ListUsersResponse>("/v2/users", { authenticated: true });
+  listUsers(query: Record<string, string | undefined> = {}): Promise<ListUsersResponse> {
+    return this.request<ListUsersResponse>(withQuery("/v2/users", query), { authenticated: true });
   }
 
   // ───────────────────────────── 项目成员（项目成员与角色 4.1，技术设计 4.2） ─────────────────────────────
@@ -1283,6 +1297,7 @@ export class RequirementsRemoteClient {
         safeRemoteStatus(response.status),
         code,
         safeRemoteMessage(code, remoteError.reason),
+        remoteError.details,
       );
     }
     // 较早的需求服务没有某个端点时回的是框架默认的 404（不是我们的错误格式）：照「找不到」处理，并注明是没有这个接口
@@ -1372,7 +1387,12 @@ export class RequirementsRemoteClient {
     }
     if (remoteError && ERROR_CODES.has(remoteError.code)) {
       const code = remoteError.code as RequirementsV2ErrorCode;
-      throw new ApiError(safeRemoteStatus(status), code, safeRemoteMessage(code, remoteError.reason));
+      throw new ApiError(
+        safeRemoteStatus(status),
+        code,
+        safeRemoteMessage(code, remoteError.reason),
+        remoteError.details,
+      );
     }
     // 同 requestWithStatus：较早的需求服务没有这个端点时回框架默认的 404。
     if (status === 404) {
@@ -1435,16 +1455,24 @@ async function mapBatches<TInput, TResult>(
   return results;
 }
 
-function errorBody(value: unknown): { code: string; reason?: string } | null {
+function errorBody(value: unknown): { code: string; reason?: string; details?: Record<string, unknown> } | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const error = (value as Record<string, unknown>)["error"];
   if (!error || typeof error !== "object" || Array.isArray(error)) return null;
   const code = (error as Record<string, unknown>)["code"];
   if (typeof code !== "string") return null;
-  // 少数错误码按原因分说法（运维账号读不出凭据：密钥换了 / 密文损坏）。
-  const details = (error as Record<string, unknown>)["details"];
-  const reason = details && typeof details === "object" ? (details as Record<string, unknown>)["reason"] : undefined;
-  return typeof reason === "string" ? { code, reason } : { code };
+  // 少数错误码按原因分说法（运维账号读不出凭据：密钥换了 / 密文损坏），同时透传结构化 details（如限频的 retryAfterSeconds）。
+  const rawDetails = (error as Record<string, unknown>)["details"];
+  const details =
+    rawDetails !== null && typeof rawDetails === "object" && !Array.isArray(rawDetails)
+      ? (rawDetails as Record<string, unknown>)
+      : undefined;
+  const reason = details !== undefined && typeof details["reason"] === "string" ? details["reason"] : undefined;
+  return {
+    code,
+    ...(reason === undefined ? {} : { reason }),
+    ...(details === undefined ? {} : { details }),
+  };
 }
 
 function safeRemoteStatus(status: number): number {

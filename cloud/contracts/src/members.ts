@@ -1,4 +1,5 @@
 import type { UserSummaryDto } from "./auth.js";
+import type { ProjectJoinMethod } from "./invitations.js";
 import type { ProjectRole } from "./projects.js";
 
 /**
@@ -17,6 +18,11 @@ export interface ProjectMemberDto {
   addedAt: string;
   /** 角色最后一次改动的时间（没改过等于加入时间）。 */
   updatedAt: string;
+  /**
+   * 加入方式（项目邀请）：直接添加 / 接受站内邀请（`addedBy` 为邀请人）/ 通过邀请链接（`addedBy` 为链接生成人）。
+   * 较早的云端不返回这一项（按 `direct` 处理）。
+   */
+  joinMethod?: ProjectJoinMethod;
 }
 
 /** `GET /v2/projects/:projectId/members`：按角色（管理员在前）、加入时间排序。 */
@@ -54,4 +60,6 @@ export interface ProjectMemberAuditSnapshot {
   userId: string;
   displayName: string;
   role: ProjectRole;
+  /** 加入时记（`project_member.added` 的 after）：加入方式；较早的记录没有。 */
+  joinMethod?: ProjectJoinMethod;
 }

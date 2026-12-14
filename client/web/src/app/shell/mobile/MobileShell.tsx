@@ -16,10 +16,12 @@ export function MobileShell({
   pageFailure,
   attentionCount,
   onAttentionClick,
+  invitationsCount,
 }: {
   pageFailure: ComponentProps<typeof PageFailure> | null;
   attentionCount?: number;
   onAttentionClick?: () => void;
+  invitationsCount?: number;
 }) {
   useVisualViewport();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -57,6 +59,7 @@ export function MobileShell({
           onScrollToTop={scrollToTop}
           {...(attentionCount === undefined ? {} : { attentionCount })}
           {...(onAttentionClick === undefined ? {} : { onAttentionClick })}
+          {...(invitationsCount === undefined ? {} : { invitationsCount })}
         />
         <ConnectionBanner />
         <UpdateBanner />

@@ -9,7 +9,10 @@ import { ROOM_RESYNC_SSE_EVENT_NAME } from "@suduo/client-contracts";
 import { attachRoomListeners, resyncRooms } from "../rooms/realtime.js";
 import { roomKeys } from "../rooms/keys.js";
 import { larkBoardKeys } from "../lark/board/queries.js";
-import { onMembersChanged } from "../project-members/realtime.js";
+import { projectInvitationKeys } from "../project-invitations/queries.js";
+import { onInvitationsChanged as onMyInvitationsChanged } from "../project-invitations/realtime.js";
+import { projectMemberKeys } from "../project-members/queries.js";
+import { onInvitationsChanged, onMembersChanged } from "../project-members/realtime.js";
 import { onOpsAccountsChanged } from "../ops-accounts/queries.js";
 import { markRemoteChange } from "./highlight.js";
 import { requirementKeys } from "./keys.js";
@@ -114,6 +117,12 @@ export function invalidateForEvent(queryClient: QueryClient, event: Requirements
     case "project.members_changed":
       void onMembersChanged(queryClient, event);
       return;
+    // 项目邀请有变动（项目邀请 4.1 / 4.2）：这个项目的待接受邀请与邀请链接重取（管理员视角）；
+    // 当事人是我时重取「我收到的邀请」（被邀请人此时还不是成员，同样收到这一条）。
+    case "project.invitations_changed":
+      onInvitationsChanged(queryClient, event);
+      onMyInvitationsChanged(queryClient, event);
+      return;
     // 运维账号或分配有变动（团队运维账号 4.2，含移出成员时自动取消的分配）：这个项目的账号列表与使用记录重取。
     case "ops_accounts.changed":
       onOpsAccountsChanged(queryClient, event);
@@ -173,6 +182,14 @@ export function RequirementsRealtimeProvider({ enabled, children }: { enabled: b
       void queryClient.invalidateQueries({ queryKey: requirementKeys.all });
       void queryClient.invalidateQueries({ queryKey: larkBoardKeys.projects });
       void queryClient.invalidateQueries({ queryKey: larkBoardKeys.itemActivities });
+      // 断线重连或上游 resync 后，一并刷新「我收到的邀请」以及各项目的待接受邀请与邀请链接缓存。
+      void queryClient.invalidateQueries({ queryKey: projectInvitationKeys.mine });
+      void queryClient.invalidateQueries({
+        queryKey: projectMemberKeys.all,
+        predicate: (query) =>
+          query.queryKey[1] !== "user-search" &&
+          (query.queryKey[2] === "invitations" || query.queryKey[2] === "invite-link"),
+      });
     };
 
     setState("connecting");

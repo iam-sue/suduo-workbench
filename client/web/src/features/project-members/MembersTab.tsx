@@ -1,7 +1,15 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProjectMemberAuditEntryDto, ProjectMemberAuditSnapshot, ProjectMemberDto, ProjectRole, UserSummaryDto } from "@suduo/cloud-contracts";
-import { CheckIcon, InfoIcon, LogOutIcon, MoreHorizontalIcon, ShieldIcon, UserMinusIcon, UserPlusIcon, UserRoundIcon } from "lucide-react";
-import { useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  ProjectInvitationDto,
+  ProjectMemberAuditEntryDto,
+  ProjectMemberAuditSnapshot,
+  ProjectMemberDto,
+  ProjectRole,
+  UserListItemDto,
+  UserSummaryDto,
+} from "@suduo/cloud-contracts";
+import { CheckIcon, InfoIcon, Link2Icon, LogOutIcon, MoreHorizontalIcon, SendIcon, ShieldIcon, UserMinusIcon, UserPlusIcon, UserRoundIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api, type RequirementsProjectDto } from "../../api/client.js";
 import { queryKeys } from "../../app/queries.js";
 import { classifyFailure } from "../../feedback/classify.js";
@@ -30,8 +38,17 @@ import { cn } from "@/lib/utils";
 import { lastTouchedAt, memberSecretExposure } from "../ops-accounts/logic.js";
 import { opsAccountKeys, opsAccountsQuery } from "../ops-accounts/queries.js";
 import { useCloudFeature } from "../requirements/cloud-features.js";
-import { isNotFound, projectAccessOf } from "./access.js";
-import { consumeLeaving, markLeaving, memberActivityQuery, projectMemberKeys, projectMembersQuery } from "./queries.js";
+import { isNotFound, isRemoteRouteMissing, projectAccessOf } from "./access.js";
+import { InviteLinkDialog } from "./InviteLinkDialog.js";
+import {
+  consumeLeaving,
+  markLeaving,
+  memberActivityQuery,
+  projectInvitationsQuery,
+  projectMemberKeys,
+  projectMembersQuery,
+  searchUsersQuery,
+} from "./queries.js";
 
 /**
  * 项目设置 › 成员（项目成员与角色 4.1、4.8，需求十一节草图）：
@@ -64,6 +81,8 @@ export function ProjectMembersTab({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmDemoteSelf, setConfirmDemoteSelf] = useState<ProjectMemberDto | null>(null);
   const [adding, setAdding] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const invitationsSupported = useCloudFeature("project_invitations_v1");
   // 移出成员时的收回告知（团队运维账号 4.2、技术设计 4.8）：他拿到过哪些账号的当前这版密码。只在确认框打开时读，读不到就不写。
   const opsSupported = useCloudFeature("ops_accounts_v1");
   const opsCheckEnabled = confirmRemove !== null && opsSupported && access.myRole === "admin";
@@ -161,8 +180,14 @@ export function ProjectMembersTab({
 
   return (
     <div className="flex flex-col gap-4" data-testid="project-members-tab" data-my-role={access.myRole}>
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2">
         <h3 className="m-0 flex-1 text-small font-semibold">{text.heading(items.length)}</h3>
+        {isAdmin && invitationsSupported ? (
+          <Button size="sm" variant="secondary" className="max-md:min-h-11" onClick={() => setLinkOpen(true)} data-testid="project-invite-link-open">
+            <Link2Icon />
+            {t.projectMembers.inviteLink.open}
+          </Button>
+        ) : null}
         {isAdmin && !adding ? (
           <Button size="sm" variant="secondary" className="max-md:min-h-11" onClick={() => setAdding(true)} data-testid="project-member-add">
             <UserPlusIcon />
@@ -174,10 +199,19 @@ export function ProjectMembersTab({
         <AddMemberPanel
           projectId={project.id}
           memberIds={new Set(items.map((member) => member.userId))}
+          invitationsSupported={invitationsSupported}
           onClose={() => setAdding(false)}
           onAdded={async (person, role) => {
             await refresh(false);
             showMessage(t.projectMembers.add.added(person.displayName, role), "success");
+          }}
+          onInvited={async (person, role) => {
+            await queryClient.invalidateQueries({ queryKey: projectMemberKeys.invitations(project.id) });
+            showMessage(t.projectMembers.add.invited(person.displayName, role), "success");
+          }}
+          onAlreadyMember={async (person) => {
+            await refresh(false);
+            showMessage(t.projectMembers.add.alreadyMember(person.displayName), "info");
           }}
         />
       ) : null}
@@ -205,6 +239,7 @@ export function ProjectMembersTab({
           />
         ))}
       </ul>
+      {isAdmin && invitationsSupported ? <PendingInvitations projectId={project.id} /> : null}
       {failure === null ? null : <InlineError kind={failure.kind}>{text.failed(failure.message)}</InlineError>}
       <div>
         <Button size="sm" variant="danger-ghost" className="max-md:min-h-11 max-md:w-full" loading={busy === "leave"} onClick={() => setConfirmLeave(true)} data-testid="project-member-leave">
@@ -268,6 +303,9 @@ export function ProjectMembersTab({
         confirmLabel={text.leaveConfirm}
         onConfirm={leave}
       />
+      {isAdmin && invitationsSupported ? (
+        <InviteLinkDialog projectId={project.id} open={linkOpen} onOpenChange={setLinkOpen} />
+      ) : null}
     </div>
   );
 }
@@ -308,7 +346,7 @@ function MemberRow({
           <span className="truncate font-mono text-caption text-subtle-foreground">{member.loginName}</span>
         </span>
         <span className="truncate text-caption text-subtle-foreground" title={formatDateTime(member.addedAt)}>
-          {member.addedBy === null || member.addedBy.id === member.userId ? text.joined(date) : text.joinedBy(date, member.addedBy.displayName)}
+          {memberJoinedText(member, date, text)}
         </span>
       </div>
       <Badge variant={member.role === "admin" ? "primary" : "neutral"} data-testid="project-member-role">
@@ -375,84 +413,171 @@ function MemberActions({
   );
 }
 
+const SEARCH_DEBOUNCE_MS = 250;
+
 /**
- * 添加成员（管理员，需求 4.1 / R7）：从全站已注册的用户里挑，按显示名或登录名搜（较早的云端不带登录名时只能按显示名），选角色后加入。
- * 已是成员的人不列出；不做邀请链接。
+ * 添加成员 / 发送邀请（管理员，项目成员与角色 4.1 + 项目邀请 4.1 / 4.4）：
+ * - 新云端（project_invitations_v1）：服务端搜索（输入防抖约 250ms、每次 20 条、支持「加载更多」），选角色后可「直接添加」或「发送邀请」；
+ * - 旧云端：保持一次拉全量、本地过滤，只显示「直接添加」；
+ * - 已是成员的人在结果里标「已是成员」且不能选。
  */
 function AddMemberPanel({
   projectId,
   memberIds,
+  invitationsSupported,
   onClose,
   onAdded,
+  onInvited,
+  onAlreadyMember,
 }: {
   projectId: string;
   memberIds: ReadonlySet<string>;
+  invitationsSupported: boolean;
   onClose(): void;
   onAdded(person: UserSummaryDto, role: ProjectRole): Promise<void>;
+  onInvited(person: UserSummaryDto, role: ProjectRole): Promise<void>;
+  onAlreadyMember(person: UserSummaryDto): Promise<void>;
 }) {
   const t = useT();
   const text = t.projectMembers.add;
-  const users = useQuery(usersQuery);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  useEffect(() => {
+    if (!invitationsSupported) return undefined;
+    const trimmed = searchInput.trim();
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [invitationsSupported, searchInput]);
+
+  const legacyUsers = useQuery({ ...usersQuery, enabled: !invitationsSupported });
+  const searchedUsers = useInfiniteQuery({ ...searchUsersQuery(debouncedQuery), enabled: invitationsSupported });
+
   const [picked, setPicked] = useState<UserSummaryDto | null>(null);
   const [role, setRole] = useState<ProjectRole>("member");
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<"add" | "invite" | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const candidates = (users.data?.items ?? []).filter((user) => !memberIds.has(user.id));
 
-  const submit = async () => {
-    if (picked === null || saving) return;
-    setSaving(true);
+  const candidates: UserListItemDto[] = invitationsSupported
+    ? dedupeUsers(searchedUsers.data?.pages ?? [])
+    : (legacyUsers.data?.items ?? []);
+  const isPending = invitationsSupported ? searchedUsers.isPending : legacyUsers.isPending;
+  const isError = invitationsSupported ? searchedUsers.isError : legacyUsers.isError;
+  const loadError = invitationsSupported ? searchedUsers.error : legacyUsers.error;
+  const activePicked = picked !== null && !memberIds.has(picked.id) ? picked : null;
+
+  const submitAdd = async () => {
+    if (activePicked === null || saving !== null) return;
+    setSaving("add");
     setFailure(null);
     try {
-      await api.addProjectMember(projectId, { userId: picked.id, role });
-      await onAdded(picked, role);
+      await api.addProjectMember(projectId, { userId: activePicked.id, role });
+      await onAdded(activePicked, role);
       onClose();
     } catch (cause) {
       setFailure(classifyFailure(cause));
     } finally {
-      setSaving(false);
+      setSaving(null);
+    }
+  };
+
+  const submitInvite = async () => {
+    if (activePicked === null || saving !== null) return;
+    setSaving("invite");
+    setFailure(null);
+    try {
+      const result = await api.createProjectInvitation(projectId, { userId: activePicked.id, role });
+      if (result.alreadyMember) {
+        await onAlreadyMember(activePicked);
+      } else {
+        await onInvited(activePicked, role);
+      }
+      onClose();
+    } catch (cause) {
+      setFailure(classifyFailure(cause));
+    } finally {
+      setSaving(null);
     }
   };
 
   return (
     <section className="flex flex-col gap-3 rounded-md border border-border p-3" aria-label={text.title} data-testid="project-member-add-panel">
-      <Command className="rounded-sm border border-border">
-        <CommandInput placeholder={text.search} data-testid="project-member-search" />
+      <Command shouldFilter={!invitationsSupported} className="rounded-sm border border-border">
+        <CommandInput
+          placeholder={text.search}
+          value={searchInput}
+          onValueChange={setSearchInput}
+          data-testid="project-member-search"
+        />
         <CommandList className="max-h-44">
-          {users.isPending ? (
+          {isPending ? (
             <div className="flex items-center gap-2 px-3 py-2 text-small text-subtle-foreground">
               <Spinner size="sm" />
               {text.loading}
             </div>
           ) : null}
-          {users.isError ? (
-            <div className="px-3 py-2 text-small text-danger">{text.loadFailed(classifyFailure(users.error).message)}</div>
+          {isError ? (
+            <div className="px-3 py-2 text-small text-danger">{text.loadFailed(classifyFailure(loadError).message)}</div>
           ) : null}
-          {users.isPending || users.isError ? null : <CommandEmpty>{text.empty}</CommandEmpty>}
+          {!isPending && !isError ? (
+            invitationsSupported ? (
+              candidates.length === 0 ? (
+                <div className="py-8 text-center text-small text-subtle-foreground" data-testid="project-member-search-empty">
+                  {text.empty}
+                </div>
+              ) : null
+            ) : (
+              <CommandEmpty>{text.empty}</CommandEmpty>
+            )
+          ) : null}
           <CommandGroup>
             {candidates.map((user) => {
               // 较早的云端的用户列表不带登录名：那时只能按显示名搜。
               const loginName: unknown = user.loginName;
+              const alreadyMember = memberIds.has(user.id);
+              const selected = !alreadyMember && activePicked?.id === user.id;
               return (
                 <CommandItem
                   key={user.id}
                   value={`${user.displayName} ${typeof loginName === "string" ? loginName : ""} ${user.id}`}
-                  onSelect={() => setPicked(user)}
+                  disabled={alreadyMember}
+                  onSelect={() => {
+                    if (!alreadyMember) setPicked(user);
+                  }}
                   data-testid="project-member-candidate"
                   data-user-id={user.id}
-                  data-selected-candidate={picked?.id === user.id ? "true" : undefined}
+                  data-already-member={alreadyMember ? "true" : undefined}
+                  data-selected-candidate={selected ? "true" : undefined}
                 >
                   <UserAvatar user={user} />
                   <span className="flex-1 truncate">{user.displayName}</span>
                   {typeof loginName === "string" ? <span className="font-mono text-caption text-subtle-foreground">{loginName}</span> : null}
-                  {picked?.id === user.id ? <CheckIcon className="size-4 text-primary-text!" /> : null}
+                  {alreadyMember ? (
+                    <Badge variant="neutral" data-testid="project-member-candidate-already">
+                      {text.alreadyMemberBadge}
+                    </Badge>
+                  ) : selected ? (
+                    <CheckIcon className="size-4 text-primary-text!" />
+                  ) : null}
                 </CommandItem>
               );
             })}
           </CommandGroup>
+          {invitationsSupported && searchedUsers.hasNextPage ? (
+            <div className="flex justify-center border-t border-border p-1.5">
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={searchedUsers.isFetchingNextPage}
+                onClick={() => void searchedUsers.fetchNextPage()}
+                data-testid="project-member-search-more"
+              >
+                {text.loadMore}
+              </Button>
+            </div>
+          ) : null}
         </CommandList>
       </Command>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2">
         <span className="text-small font-medium" id={`add-member-role-${projectId}`}>{text.roleLabel}</span>
         <SegmentedControl
           size="sm"
@@ -465,25 +590,159 @@ function AddMemberPanel({
             { value: "admin", label: t.projectMembers.roles.admin },
           ]}
         />
-        <span className={cn("min-w-0 flex-1 truncate text-small", picked === null ? "text-subtle-foreground" : "text-foreground")}>
-          {picked?.displayName ?? ""}
+        <span className={cn("min-w-0 flex-1 truncate text-small", activePicked === null ? "text-subtle-foreground" : "text-foreground")}>
+          {activePicked?.displayName ?? ""}
         </span>
         <Button size="sm" variant="ghost" onClick={onClose}>{text.cancel}</Button>
         <Button
           size="sm"
-          variant="primary"
-          loading={saving}
-          disabled={picked === null}
+          variant={invitationsSupported ? "secondary" : "primary"}
+          loading={saving === "add"}
+          disabled={activePicked === null || saving !== null}
           disabledReason={text.pickFirst}
-          onClick={() => void submit()}
+          onClick={() => void submitAdd()}
           data-testid="project-member-add-submit"
         >
           {text.submit}
         </Button>
+        {invitationsSupported ? (
+          <Button
+            size="sm"
+            variant="primary"
+            loading={saving === "invite"}
+            disabled={activePicked === null || saving !== null}
+            disabledReason={text.pickFirst}
+            onClick={() => void submitInvite()}
+            data-testid="project-member-invite-submit"
+          >
+            <SendIcon />
+            {text.sendInvite}
+          </Button>
+        ) : null}
       </div>
       {failure === null ? null : <InlineError kind={failure.kind}>{failure.message}</InlineError>}
     </section>
   );
+}
+
+function dedupeUsers(pages: readonly { items: readonly UserListItemDto[] }[]): UserListItemDto[] {
+  const seen = new Set<string>();
+  const items: UserListItemDto[] = [];
+  for (const page of pages) {
+    for (const user of page.items) {
+      if (seen.has(user.id)) continue;
+      seen.add(user.id);
+      items.push(user);
+    }
+  }
+  return items;
+}
+
+/** 待接受的邀请（管理员视角，有邀请时才显示；待接受的可直接撤回）。 */
+function PendingInvitations({ projectId }: { projectId: string }) {
+  const t = useT();
+  const text = t.projectMembers.invitations;
+  const queryClient = useQueryClient();
+  const invitations = useQuery(projectInvitationsQuery(projectId));
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+
+  if (invitations.isPending) return null;
+  if (invitations.isError) {
+    if (isRemoteRouteMissing(invitations.error)) return null;
+    return (
+      <p className="m-0 text-caption text-muted-foreground">
+        {text.loadFailed(classifyFailure(invitations.error).message)}
+      </p>
+    );
+  }
+  const items = invitations.data.items;
+  if (items.length === 0) return null;
+
+  const revoke = async (invitation: ProjectInvitationDto) => {
+    if (revokingId !== null) return;
+    setRevokingId(invitation.id);
+    setFailure(null);
+    try {
+      await api.revokeProjectInvitation(projectId, invitation.id);
+      await queryClient.invalidateQueries({ queryKey: projectMemberKeys.invitations(projectId) });
+      showMessage(text.revoked(invitation.invitee.displayName), "success");
+    } catch (cause) {
+      setFailure(classifyFailure(cause));
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  return (
+    <section className="flex flex-col gap-2 pt-1" aria-label={text.heading(items.length)} data-testid="project-invitations-section">
+      <h4 className="m-0 text-small font-semibold">{text.heading(items.length)}</h4>
+      <ul className="m-0 flex list-none flex-col p-0">
+        {items.map((invitation) => (
+          <li
+            key={invitation.id}
+            className="flex items-center gap-3 border-b border-border py-2 last:border-b-0 max-md:min-h-14 max-md:flex-wrap max-md:py-3"
+            data-testid="project-invitation-row"
+            data-invitation-id={invitation.id}
+            data-status={invitation.status}
+          >
+            <UserAvatar user={invitation.invitee} size="lg" />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="flex min-w-0 items-baseline gap-1.5 text-small">
+                <span className="truncate font-medium text-foreground">{invitation.invitee.displayName}</span>
+                <span className="truncate font-mono text-caption text-subtle-foreground">{invitation.invitee.loginName}</span>
+              </span>
+              <span className="truncate text-caption text-subtle-foreground" title={formatDateTime(invitation.updatedAt)}>
+                {text.invitedBy(invitation.invitedBy.displayName, formatDate(invitation.updatedAt))}
+              </span>
+            </div>
+            <Badge variant={invitation.role === "admin" ? "primary" : "neutral"}>
+              {invitation.role === "admin" ? <ShieldIcon aria-hidden="true" /> : <UserRoundIcon aria-hidden="true" />}
+              {t.projectMembers.roles[invitation.role]}
+            </Badge>
+            <Badge
+              variant={invitation.status === "pending" ? "warning" : "neutral"}
+              data-testid="project-invitation-status"
+            >
+              {text.status[invitation.status]}
+            </Badge>
+            {invitation.status === "pending" ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="max-md:min-h-11"
+                loading={revokingId === invitation.id}
+                disabled={revokingId !== null}
+                onClick={() => void revoke(invitation)}
+                data-testid="project-invitation-revoke"
+              >
+                {text.revoke}
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {failure === null ? null : <InlineError kind={failure.kind}>{failure.message}</InlineError>}
+    </section>
+  );
+}
+
+/** 成员行的加入说明（direct / invitation / link；joinMethod 缺省按 direct）。 */
+export function memberJoinedText(
+  member: Pick<ProjectMemberDto, "userId" | "addedBy" | "joinMethod">,
+  date: string,
+  text: Messages["projectMembers"]["tab"],
+): string {
+  const method = member.joinMethod ?? "direct";
+  if (method === "link") return text.joinedByLink(date);
+  if (method === "invitation") {
+    return member.addedBy !== null && member.addedBy.id !== member.userId
+      ? text.joinedByInvitation(date, member.addedBy.displayName)
+      : text.joined(date);
+  }
+  return member.addedBy === null || member.addedBy.id === member.userId
+    ? text.joined(date)
+    : text.joinedBy(date, member.addedBy.displayName);
 }
 
 /** 成员变动记录（需求 4.8）：谁、对谁、何时、改前改后的角色。 */

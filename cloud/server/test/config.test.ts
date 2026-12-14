@@ -72,3 +72,17 @@ it("运维凭据的专用密钥：base64 的正好 32 字节；没设或为空�
   expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_OPS_ALLOW_HTTP: "false" }).opsAllowHttp).toBe(false);
   expect(() => loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_OPS_ALLOW_HTTP: "yes" })).toThrow(/REQUIREMENTS_OPS_ALLOW_HTTP must be true or false/u);
 });
+
+it("信任反向代理来源地址（REQUIREMENTS_TRUST_PROXY）：缺省 false，true 等价 1 跳，支持正整数跳数，非法值报错", () => {
+  expect(loadConfig(REQUIRED_ENVIRONMENT).trustProxy).toBe(false);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: "  " }).trustProxy).toBe(false);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: "false" }).trustProxy).toBe(false);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: "true" }).trustProxy).toBe(1);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: "1" }).trustProxy).toBe(1);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: "2" }).trustProxy).toBe(2);
+  expect(loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: " 3 " }).trustProxy).toBe(3);
+  for (const bad of ["0", "-1", "1.5", "yes", "abc", "+1"]) {
+    expect(() => loadConfig({ ...REQUIRED_ENVIRONMENT, REQUIREMENTS_TRUST_PROXY: bad }), bad)
+      .toThrow(/REQUIREMENTS_TRUST_PROXY must be false, true, or a positive integer/u);
+  }
+});

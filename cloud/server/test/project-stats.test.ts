@@ -50,7 +50,7 @@ beforeAll(async () => {
   server = await buildHttpServer({
     config: testConfig(),
     database,
-    auth: {} as AuthService,
+    auth: { tokenVersion: async () => 0 } as unknown as AuthService,
     collaboration: new CollaborationService(repository),
     attachments: { close: vi.fn().mockResolvedValue(undefined) } as unknown as AttachmentService,
     artifactVersions: {} as ArtifactVersionService,

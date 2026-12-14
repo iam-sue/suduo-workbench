@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api/client.js";
-import { classifyFailure } from "../../feedback/classify.js";
+import { classifyAuthError } from "../../features/project-invitations/errors.js";
 import { InlineError } from "../../feedback/components/index.js";
 import { clearPageFeedback } from "../../feedback/page-store.js";
 import type { Failure } from "../../feedback/types.js";
@@ -52,7 +52,7 @@ export function LoginForm({ onAuthenticated }: { onAuthenticated(): Promise<void
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       await onAuthenticated();
     } catch (cause) {
-      setError(classifyFailure(cause));
+      setError(classifyAuthError(cause, t));
     } finally {
       setSubmitting(false);
     }

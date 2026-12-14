@@ -39,7 +39,7 @@ import {
   requirementPriorityRank,
   staleLevel,
 } from "@suduo/cloud-contracts";
-import { decodeCursor } from "../application/cursor.js";
+import { decodeCursor, decodeUserCursor, encodeUserCursor } from "../application/cursor.js";
 import { ApplicationError, notFound } from "../application/errors.js";
 import { insertAuditLog } from "./audit-log.js";
 import { attachFilesToComment, commentFilesByComment, lockUnsentCommentFiles } from "./comment-file-repository.js";
@@ -319,7 +319,12 @@ export class CollaborationRepository {
     name?: string;
     isArchived?: boolean;
     playbook?: ProjectPlaybook;
-  }): Promise<{ project: ProjectDto; changed: boolean }> {
+  }): Promise<{
+    project: ProjectDto;
+    changed: boolean;
+    inviteLinkRevoked: boolean;
+    pendingInviteeIds: string[];
+  }> {
     return this.database.transaction(async (client) => {
       const before = await this.getProject(input.projectId, client);
       const result = await client.query(
@@ -346,14 +351,16 @@ export class CollaborationRepository {
           input.playbook ?? null,
         ],
       );
-      if ((result.rowCount ?? 0) === 0) return { project: before, changed: false };
+      if ((result.rowCount ?? 0) === 0) {
+        return { project: before, changed: false, inviteLinkRevoked: false, pendingInviteeIds: [] };
+      }
       const after = await this.getProject(input.projectId, client);
-      const action: AuditAction =
-        before.isArchived !== after.isArchived
-          ? after.isArchived
-            ? "project.archived"
-            : "project.restored"
-          : "project.updated";
+      const archiveChanged = before.isArchived !== after.isArchived;
+      const action: AuditAction = archiveChanged
+        ? after.isArchived
+          ? "project.archived"
+          : "project.restored"
+        : "project.updated";
       await insertAuditLog(client, {
         actorId: input.actorId,
         projectId: input.projectId,
@@ -364,7 +371,44 @@ export class CollaborationRepository {
         before: projectAudit(before),
         after: projectAudit(after),
       });
-      return { project: after, changed: true };
+      let inviteLinkRevoked = false;
+      let pendingInviteeIds: string[] = [];
+      // 项目归档时一并作废有效邀请链接（需求 R7：恢复项目后待接受的站内邀请恢复有效，链接需重新生成）。
+      if (!before.isArchived && after.isArchived) {
+        const revoked = await client.query<{ id: string }>(
+          `
+            UPDATE project_invite_links
+            SET revoked_at = clock_timestamp(),
+                revoked_by = $2
+            WHERE project_id = $1 AND revoked_at IS NULL
+            RETURNING id
+          `,
+          [input.projectId, input.actorId],
+        );
+        inviteLinkRevoked = revoked.rows.length > 0;
+        for (const row of revoked.rows) {
+          await insertAuditLog(client, {
+            actorId: input.actorId,
+            projectId: input.projectId,
+            requirementId: null,
+            externalItemId: null,
+            resourceType: "project_invite_link",
+            resourceId: row.id,
+            action: "project_invite_link.revoked",
+            before: { linkId: row.id },
+            after: null,
+          });
+        }
+      }
+      // 归档或恢复时收集有待接受站内邀请的被邀请人，提交后逐一推 project.invitations_changed 刷新提醒。
+      if (archiveChanged) {
+        const pending = await client.query<{ invitee_id: string }>(
+          "SELECT DISTINCT invitee_id FROM project_invitations WHERE project_id = $1 AND status = 'pending'",
+          [input.projectId],
+        );
+        pendingInviteeIds = pending.rows.map((row) => row.invitee_id);
+      }
+      return { project: after, changed: true, inviteLinkRevoked, pendingInviteeIds };
     });
   }
 
@@ -735,12 +779,61 @@ export class CollaborationRepository {
     return mapRequirementDetail(result.rows[0]);
   }
 
-  /** 全站用户（「添加成员」搜索用，带登录名）。 */
-  async listUsers(): Promise<UserListItemDto[]> {
+  /**
+   * 全站用户（「添加成员 / 邀请」搜索用，带登录名）：
+   * - 带 `q`、`limit` 或 `cursor` 时按显示名 / 登录名（不区分大小写包含匹配，转义 `%` 和 `_`）游标分页，按 `(display_name, id)` 升序；
+   * - 都不带时保留旧行为（返回全部，上限 1000，`nextCursor` 为 null）。
+   */
+  async listUsers(input?: {
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<RequirementsCursorPage<UserListItemDto>> {
+    const paginated = input !== undefined && (input.q !== undefined || input.limit !== undefined || input.cursor !== undefined);
+    if (!paginated) {
+      const result = await this.database.query<{ id: string; login_name: string; display_name: string }>(
+        "SELECT id, login_name, display_name FROM users ORDER BY display_name ASC, id ASC LIMIT 1000",
+      );
+      return {
+        items: result.rows.map((row) => ({ id: row.id, displayName: row.display_name, loginName: row.login_name })),
+        nextCursor: null,
+      };
+    }
+    const cursor = decodeUserCursor(input.cursor);
+    const limit = input.limit ?? 50;
+    const values: unknown[] = [];
+    const parameter = (value: unknown): string => {
+      values.push(value);
+      return `$${String(values.length)}`;
+    };
+    const conditions: string[] = [];
+    const trimmed = input.q?.trim();
+    if (trimmed !== undefined && trimmed !== "") {
+      const pattern = parameter(`%${escapeLike(trimmed)}%`);
+      conditions.push(`(display_name ILIKE ${pattern} ESCAPE '\\' OR login_name ILIKE ${pattern} ESCAPE '\\')`);
+    }
+    if (cursor !== null) {
+      conditions.push(`(display_name, id) > (${parameter(cursor.displayName)}::text, ${parameter(cursor.id)}::uuid)`);
+    }
+    const whereClause = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+    const limitParam = parameter(limit + 1);
     const result = await this.database.query<{ id: string; login_name: string; display_name: string }>(
-      "SELECT id, login_name, display_name FROM users ORDER BY display_name ASC, id ASC",
+      `
+        SELECT id, login_name, display_name
+        FROM users
+        ${whereClause}
+        ORDER BY display_name ASC, id ASC
+        LIMIT ${limitParam}
+      `,
+      values,
     );
-    return result.rows.map((row) => ({ id: row.id, displayName: row.display_name, loginName: row.login_name }));
+    const hasMore = result.rows.length > limit;
+    const pageRows = hasMore ? result.rows.slice(0, limit) : result.rows;
+    const last = pageRows.at(-1);
+    return {
+      items: pageRows.map((row) => ({ id: row.id, displayName: row.display_name, loginName: row.login_name })),
+      nextCursor: hasMore && last !== undefined ? encodeUserCursor({ displayName: last.display_name, id: last.id }) : null,
+    };
   }
 
   async updateRequirement(input: {

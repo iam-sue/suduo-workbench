@@ -1701,6 +1701,7 @@ export function createSuDuoApplication(
     larkBoard: { service: larkBoard, remote: requirementsRemote, onBoardChanged: (projectId) => larkTools.dropProject(projectId), comments: larkComments },
     changeProposals: { service: changeProposals, remote: requirementsRemote },
     ops: { remote: requirementsRemote, tools: opsTools },
+    invitationsRemote: requirementsRemote,
     capabilities: { store: capabilityStore, pool: upstreamMcp, skills: skillInstaller },
     sessionAiRules: projectRulesService,
     aiActivity,

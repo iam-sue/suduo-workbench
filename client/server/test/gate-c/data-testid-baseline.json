@@ -1,13 +1,16 @@
 {
   "scope": "web/src/**/*.tsx",
   "attribute": "data-testid",
-  "total": 1760,
+  "total": 1802,
   "files": {
     "web/src/app/LocalAuthRequiredPage.tsx": [
       "local-auth-required"
     ],
     "web/src/app/pages/BootScreens.tsx": [
       "page-failure"
+    ],
+    "web/src/app/pages/LoginPage.tsx": [
+      "login-invite-link-hint"
     ],
     "web/src/app/pages/SetupPage.tsx": [
       "setup-access",
@@ -22,6 +25,7 @@
       "setup-done-environment",
       "setup-done-no-agent",
       "setup-done-summary",
+      "setup-invite-link-detected",
       "setup-project-mobile-hint",
       "setup-project-mobile-skip",
       "setup-service-connected"
@@ -73,6 +77,7 @@
       "mobile-topbar-attention",
       "mobile-topbar-attention-count",
       "mobile-topbar-back",
+      "mobile-topbar-invitations-dot",
       "mobile-topbar-menu",
       "mobile-topbar-more",
       "mobile-topbar-primary-action",
@@ -97,7 +102,8 @@
     ],
     "web/src/app/shell/ProjectSwitcher.tsx": [
       "project-switcher",
-      "project-switcher-inline"
+      "project-switcher-inline",
+      "project-switcher-join-link"
     ],
     "web/src/app/shell/ShortcutsDialog.tsx": [
       "shortcuts-dialog"
@@ -729,6 +735,29 @@
     "web/src/features/overview/OverviewTimeline.tsx": [
       "overview-timeline"
     ],
+    "web/src/features/project-invitations/ConfirmJoinProjectDialog.tsx": [
+      "invite-confirm-cancel",
+      "invite-confirm-dialog",
+      "invite-confirm-error",
+      "invite-confirm-open-project",
+      "invite-confirm-submit"
+    ],
+    "web/src/features/project-invitations/InvitationList.tsx": [
+      "invitation-accept",
+      "invitation-decline",
+      "invitation-item",
+      "invitation-list"
+    ],
+    "web/src/features/project-invitations/InvitationsInboxEntry.tsx": [
+      "invitations-count",
+      "invitations-popover",
+      "invitations-trigger"
+    ],
+    "web/src/features/project-invitations/JoinByInviteLinkDialog.tsx": [
+      "join-link-dialog",
+      "join-link-input",
+      "join-link-submit"
+    ],
     "web/src/features/project-knowledge/DocPreviewDialog.tsx": [
       "knowledge-doc-content",
       "knowledge-doc-preview"
@@ -828,8 +857,22 @@
     "web/src/features/project-members/DepartedMark.tsx": [
       "assignee-left-project"
     ],
+    "web/src/features/project-members/InviteLinkDialog.tsx": [
+      "project-invite-link-copy",
+      "project-invite-link-create",
+      "project-invite-link-dialog",
+      "project-invite-link-meta",
+      "project-invite-link-regenerate",
+      "project-invite-link-revoke",
+      "project-invite-link-url"
+    ],
     "web/src/features/project-members/MembersTab.tsx": [
       "ops-revoke-line",
+      "project-invitation-revoke",
+      "project-invitation-row",
+      "project-invitation-status",
+      "project-invitations-section",
+      "project-invite-link-open",
       "project-member-actions",
       "project-member-activity",
       "project-member-activity-entry",
@@ -838,6 +881,8 @@
       "project-member-add-role",
       "project-member-add-submit",
       "project-member-candidate",
+      "project-member-candidate-already",
+      "project-member-invite-submit",
       "project-member-leave",
       "project-member-make-admin",
       "project-member-make-member",
@@ -848,6 +893,8 @@
       "project-member-role",
       "project-member-row",
       "project-member-search",
+      "project-member-search-empty",
+      "project-member-search-more",
       "project-members-legacy",
       "project-members-member-note",
       "project-members-not-member",
@@ -855,6 +902,7 @@
     ],
     "web/src/features/project-members/NoProjectsNotice.tsx": [
       "no-projects-create",
+      "no-projects-invitations",
       "no-projects-notice"
     ],
     "web/src/features/project-memory/MemoryEditDialog.tsx": [
@@ -1670,8 +1718,14 @@
       "settings-version-mismatch"
     ],
     "web/src/features/settings/sections/AccountSection.tsx": [
+      "settings-change-password",
+      "settings-change-password-submit",
+      "settings-confirm-password",
+      "settings-current-password",
       "settings-current-user",
-      "settings-logout"
+      "settings-logout",
+      "settings-new-password",
+      "settings-password-changed"
     ],
     "web/src/features/settings/sections/agents/AccessPanel.tsx": [
       "access-base-url",

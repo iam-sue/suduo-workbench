@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { RequirementListItemDto } from "@suduo/client-contracts";
+import { ROOM_RESYNC_SSE_EVENT_NAME, type RequirementListItemDto } from "@suduo/client-contracts";
 import type { RequirementsEventDto } from "@suduo/cloud-contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -27,6 +27,8 @@ vi.mock("../src/api/client.js", () => ({
   },
 }));
 
+const { projectInvitationKeys } = await import("../src/features/project-invitations/queries.js");
+const { projectMemberKeys } = await import("../src/features/project-members/queries.js");
 const { requirementKeys } = await import("../src/features/requirements/keys.js");
 const { useRequirementIdByRef } = await import("../src/features/requirements/queries.js");
 const { invalidateForEvent, RequirementsRealtimeProvider, useRequirementsRealtimeState } = await import(
@@ -186,9 +188,21 @@ describe("实时连接", () => {
     onopen: ((event: Event) => void) | null = null;
     onerror: ((event: Event) => void) | null = null;
     onmessage: ((event: MessageEvent<string>) => void) | null = null;
+    private readonly listeners = new Map<string, Set<() => void>>();
     readonly close = vi.fn();
     constructor(readonly url: string) {
       FakeEventSource.instances.push(this);
+    }
+    addEventListener(type: string, listener: () => void): void {
+      let set = this.listeners.get(type);
+      if (set === undefined) {
+        set = new Set();
+        this.listeners.set(type, set);
+      }
+      set.add(listener);
+    }
+    dispatchNamed(type: string): void {
+      for (const listener of this.listeners.get(type) ?? []) listener();
     }
   }
 
@@ -243,6 +257,68 @@ describe("实时连接", () => {
       await act(async () => third.onopen?.(new Event("open")));
       expect(state()).toBe("live");
       expect(client.getQueryState(columnKey)?.isInvalidated).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("断线重连与 room-resync 后失效三类邀请缓存（我的邀请、项目待接受邀请、项目邀请链接）", async () => {
+    FakeEventSource.instances = [];
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    try {
+      const myInvitationsKey = projectInvitationKeys.mine;
+      const projectInvitationsKey = projectMemberKeys.invitations("p1");
+      const inviteLinkKey = projectMemberKeys.inviteLink("p1");
+      const userSearchKey = projectMemberKeys.userSearch("invitations");
+      const seedAll = () => {
+        client.setQueryData(myInvitationsKey, []);
+        client.setQueryData(projectInvitationsKey, { pending: [], declined: [] });
+        client.setQueryData(inviteLinkKey, { link: null });
+        client.setQueryData(userSearchKey, { pages: [], pageParams: [null] });
+      };
+      seedAll();
+
+      container ??= document.body.appendChild(document.createElement("div"));
+      root ??= createRoot(container);
+      await act(async () =>
+        root?.render(
+          <QueryClientProvider client={client}>
+            <RequirementsRealtimeProvider enabled>
+              <StateProbe />
+            </RequirementsRealtimeProvider>
+          </QueryClientProvider>,
+        ),
+      );
+
+      // 首次连接成功不触发失效。
+      const first = FakeEventSource.instances[0]!;
+      await act(async () => first.onopen?.(new Event("open")));
+      expect(client.getQueryState(myInvitationsKey)?.isInvalidated).toBe(false);
+      expect(client.getQueryState(projectInvitationsKey)?.isInvalidated).toBe(false);
+      expect(client.getQueryState(inviteLinkKey)?.isInvalidated).toBe(false);
+
+      // 断线后重连成功：三类邀请缓存全部失效，用户搜索缓存不受影响。
+      await act(async () => first.onerror?.(new Event("error")));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      const second = FakeEventSource.instances[1]!;
+      await act(async () => second.onopen?.(new Event("open")));
+      expect(client.getQueryState(myInvitationsKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(projectInvitationsKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(inviteLinkKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(userSearchKey)?.isInvalidated).toBe(false);
+
+      // 重新写入缓存后，上游断线重连（room-resync）同样失效三类邀请缓存。
+      seedAll();
+      expect(client.getQueryState(myInvitationsKey)?.isInvalidated).toBe(false);
+      await act(async () => second.dispatchNamed(ROOM_RESYNC_SSE_EVENT_NAME));
+      expect(client.getQueryState(myInvitationsKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(projectInvitationsKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(inviteLinkKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(userSearchKey)?.isInvalidated).toBe(false);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();

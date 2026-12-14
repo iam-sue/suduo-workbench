@@ -19,6 +19,8 @@ export interface ProjectMemberRouteDependencies {
   membersChanged(projectId: string, userId: string, change: MembershipChange | null): void;
   /** 离开项目时取消了运维账号的分配（已提交）：推 `ops_accounts.changed`。 */
   opsAccountsChanged(projectId: string): void;
+  /** 成为成员或离开项目时同步撤回了待接受站内邀请（已提交）：推带 userId 的 `project.invitations_changed`。 */
+  invitationsChanged(projectId: string, userId: string): void;
 }
 
 /**
@@ -27,16 +29,21 @@ export interface ProjectMemberRouteDependencies {
  * 与级联的房间事件（共享关闭、任务停止、系统消息）。
  */
 export function registerProjectMemberRoutes(server: FastifyInstance, dependencies: ProjectMemberRouteDependencies): void {
-  const { members, rooms, membersChanged, opsAccountsChanged } = dependencies;
+  const { members, rooms, membersChanged, opsAccountsChanged, invitationsChanged } = dependencies;
 
   /**
    * 事务已提交之后的通知：项目 id 用守卫查到的、当事人用库里的（都是小写），与成员集合、事件里的 id 同形。
    * 级联的房间事件要再读库生成：出错只记日志（改动已经生效，客户端按序号补拉能看到），不把移除的结果变成 500。
    */
   const announce = async (log: FastifyBaseLogger, projectId: string, userId: string, outcome: MemberChangeOutcome<unknown>) => {
+    if (outcome.changed) {
+      // 先改成员集合：被移出的人收不到之后的房间事件（共享关闭等只推给仍在项目里的人）。
+      membersChanged(projectId, userId, outcome.membership);
+    }
+    if (outcome.invitationRevoked) {
+      invitationsChanged(projectId, userId);
+    }
     if (!outcome.changed) return;
-    // 先改成员集合：被移出的人收不到之后的房间事件（共享关闭等只推给仍在项目里的人）。
-    membersChanged(projectId, userId, outcome.membership);
     if (outcome.opsUnassigned > 0) opsAccountsChanged(projectId);
     if (outcome.departure === null || rooms === undefined) return;
     try {

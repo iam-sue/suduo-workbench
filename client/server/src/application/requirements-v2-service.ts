@@ -13,6 +13,7 @@ import type {
 } from "@suduo/client-contracts";
 import type {
   AuthSessionDto,
+  ChangePasswordRequest,
   CreateCommentRequest,
   CreateProjectRequest,
   CreateRequirementRequest,
@@ -176,6 +177,19 @@ export class RequirementsV2Service {
     return this.saveRemoteSession(await this.remote.login(input, baseUrl), baseUrl);
   }
 
+  /** 改密码：校验后调云端，新会话走与登录相同的保存与重连路径（其它设备令牌随之失效）。 */
+  async changePassword(input: ChangePasswordRequest) {
+    validateChangePassword(input);
+    const baseUrl = this.requireConfiguredBaseUrl();
+    return this.saveRemoteSession(
+      await this.remote.changePassword(
+        { currentPassword: input.currentPassword, newPassword: input.newPassword },
+        baseUrl,
+      ),
+      baseUrl,
+    );
+  }
+
   logout(): void {
     this.credentials.clear();
     // 退出后上游推送、续期、本机 Agent 心跳都要停下（房间与共享 Agent）。
@@ -276,8 +290,8 @@ export class RequirementsV2Service {
     return this.remote.listRequirementActivity(requirementId, query);
   }
 
-  listUsers(): Promise<ListUsersResponse> {
-    return this.remote.listUsers();
+  listUsers(query: Record<string, string | undefined> = {}): Promise<ListUsersResponse> {
+    return this.remote.listUsers(query);
   }
 
   /** 项目成员名单（项目成员与角色 4.1）：照转云端；较早的云端没有这个接口时回 404 `NOT_FOUND`，界面据此提示升级云端（K11）。 */
@@ -1002,6 +1016,15 @@ function validateLogin(input: LoginRequest): void {
   }
   if (typeof input.password !== "string" || input.password.length < 1 || input.password.length > 128) {
     throw new ApiError(400, "VALIDATION_ERROR", (t) => t.remote.validation.passwordLengthInvalid);
+  }
+}
+
+function validateChangePassword(input: ChangePasswordRequest): void {
+  if (typeof input.currentPassword !== "string" || input.currentPassword.length < 1 || input.currentPassword.length > 128) {
+    throw new ApiError(400, "VALIDATION_ERROR", (t) => t.remote.validation.currentPasswordInvalid);
+  }
+  if (typeof input.newPassword !== "string" || input.newPassword.length < 8 || input.newPassword.length > 128) {
+    throw new ApiError(400, "VALIDATION_ERROR", (t) => t.remote.validation.newPasswordLengthInvalid);
   }
 }
 
