@@ -1,7 +1,7 @@
 {
   "scope": "web/src/**/*.tsx",
   "attribute": "data-testid",
-  "total": 1752,
+  "total": 1754,
   "files": {
     "web/src/app/LocalAuthRequiredPage.tsx": [
       "local-auth-required"
@@ -1553,6 +1553,8 @@
     "web/src/features/sessions/stream/ConversationStream.tsx": [
       "conversation-stream",
       "scroll-to-latest",
+      "stream-history-failed",
+      "stream-history-retry",
       "stream-notice"
     ],
     "web/src/features/sessions/stream/DelegationCard.tsx": [

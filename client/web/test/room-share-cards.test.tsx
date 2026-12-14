@@ -20,6 +20,7 @@ import type {
 import { act, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 /**
@@ -33,7 +34,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  */
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -85,7 +86,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -414,8 +414,7 @@ beforeEach(() => {
   window.localStorage.clear();
   MockEventSource.instances = [];
   cacheMocks.loadEventCache.mockReturnValue(TWO_TURN_EVENTS);
-  cacheMocks.loadEventCacheStart.mockReturnValue(1);
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(makeSession());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });

@@ -478,7 +478,11 @@ export const conversation = {
   },
   /** 消息流。 */
   stream: {
+    /** 还什么都没显示、在取第一屏时。 */
+    loading: "正在加载…",
     loadingHistory: "正在加载更早的记录…",
+    historyFailed: "更早的记录没加载出来",
+    historyRetry: "重试",
     newContent: "有新内容",
   },
   /** 一个回合：过程卡、改动卡、计划、错误卡与结束摘要旁的操作。 */

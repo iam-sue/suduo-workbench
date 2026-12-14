@@ -400,19 +400,20 @@ async function sentCounts(
   sessionId: string,
 ): Promise<{ roomMessages: number; submitted: number; turns: number }> {
   const session = await context.page.evaluate(async (id) => {
-    let after = 0;
+    // 历史接口从新到旧分页：先最新一页，再拿页头的序号当 before 往前取。
+    let before: number | null = null;
     let submitted = 0;
     let turns = 0;
     for (let round = 0; round < 40; round += 1) {
       const response = await fetch(
-        `/api/v1/sessions/${encodeURIComponent(id)}/events/backfill?after=${String(after)}&until=${String(Number.MAX_SAFE_INTEGER)}&limit=500`,
+        `/api/v1/sessions/${encodeURIComponent(id)}/events/history?limit=1000${before === null ? "" : `&before=${String(before)}`}`,
       );
-      const chunk = (await response.json()) as { seq: number; type: string }[];
-      submitted += chunk.filter((event) => event.type === "message.submitted").length;
-      turns += chunk.filter((event) => event.type === "turn.started").length;
-      const last = chunk.at(-1);
-      if (chunk.length < 500 || last === undefined) break;
-      after = last.seq;
+      const page = (await response.json()) as { events: { seq: number; type: string }[]; more: boolean };
+      submitted += page.events.filter((event) => event.type === "message.submitted").length;
+      turns += page.events.filter((event) => event.type === "turn.started").length;
+      const first = page.events.at(0);
+      if (!page.more || first === undefined) break;
+      before = first.seq;
     }
     return { submitted, turns };
   }, sessionId);

@@ -4,10 +4,11 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -37,7 +38,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -129,11 +129,10 @@ beforeEach(() => {
   window.localStorage.clear();
   MockEventSource.instances = [];
   cacheMocks.loadEventCache.mockReturnValue([]);
-  // 缓存从 seq 5 起被截断：SessionRuntime 会先经 HTTP 回填 1..4。
-  cacheMocks.loadEventCacheStart.mockReturnValue(5);
-  apiMocks.backfillSessionEvents
-    .mockResolvedValueOnce([envelope(3, "turn.started", "T1")])
-    .mockResolvedValue([]);
+  // 这台设备上没有缓存：SessionRuntime 先经历史接口取最新一页。
+  apiMocks.sessionEventsHistory
+    .mockResolvedValueOnce(historyPage([envelope(3, "turn.started", "T1")]))
+    .mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });
@@ -168,9 +167,8 @@ const q = (node: HTMLElement, testId: string) => node.querySelector<HTMLElement>
 describe("SessionRuntime 右栏「需求」标签", () => {
   it("右栏折叠时：头部「关联需求」入口可达，点击后打开需求概要", async () => {
     window.localStorage.setItem("suduo.session.sideOpen", "false");
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" linkedRequirement={{ id: "r1", number: 3, title: "关联的需求" }} />);
     await settle();
     expect(q(node, "requirement-materials")).toBeNull();
@@ -188,9 +186,8 @@ describe("SessionRuntime 右栏「需求」标签", () => {
 
   it("右栏被 Drawer 占用时：头部入口可达，点击后关闭 Drawer 并打开材料区", async () => {
     window.localStorage.setItem("suduo.session.sideOpen", "true");
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     apiMocks.listFiles.mockResolvedValue({ entries: [{ name: "a.ts", path: "a.ts", kind: "file" }] });
     apiMocks.readFile.mockResolvedValue({ path: "a.ts", text: "const x = 1;", truncated: false, size: 12, mediaType: "text/plain", type: "text" });
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" linkedRequirement={{ id: "r1", number: 3, title: "关联的需求" }} />);
@@ -215,9 +212,8 @@ describe("SessionRuntime 右栏「需求」标签", () => {
 
   it("右栏标签跨会话记住：需求会话停在「需求」；项目会话里记的「需求」显示「改动」，记的值不变（会话右栏需求完整内容 4.4）", async () => {
     window.localStorage.setItem("suduo.session.sideOpen", "true");
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     expect(q(node, "side-tab-changes")?.getAttribute("data-state")).toBe("active");
@@ -255,9 +251,8 @@ describe("SessionRuntime 右栏「需求」标签", () => {
 
   it("旧版需求会话：输入框上方一行提示，「回到需求」站内跳到需求页；头部入口由会话上下文兜底", async () => {
     apiMocks.getSessionContext.mockResolvedValue({ ...REQUIREMENT_CONTEXT, contextMode: "legacy" });
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     const banner = q(node, "legacy-session-banner");
@@ -277,9 +272,8 @@ describe("SessionRuntime 右栏「需求」标签", () => {
 
 describe("SessionRuntime 会话自动命名", () => {
   it("收到 session.title-updated：按会话接口重取，会话头换成新名字并通知列表", async () => {
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const changed: SessionDto[] = [];
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" onSessionChanged={(saved) => changed.push(saved)} />);
     await settle();
@@ -303,9 +297,8 @@ describe("SessionRuntime 会话自动命名", () => {
 describe("SessionRuntime 房间任务会话", () => {
   it("输入区换成只读说明（不在服务端拒绝）；知道房间话题时「在讨论里查看」站内跳到房间并展开话题", async () => {
     apiMocks.getSession.mockResolvedValue({ ...session(), kind: "room_task" });
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(
       <SessionRuntime
         projectId="p1"
@@ -331,9 +324,8 @@ describe("SessionRuntime 房间任务会话", () => {
 
   it("拿不到房间话题时只有说明、没有链接；普通会话照常有输入框", async () => {
     apiMocks.getSession.mockResolvedValueOnce({ ...session(), kind: "room_task" });
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     expect(q(node, "room-task-readonly")?.querySelector("a")).toBeNull();
@@ -351,9 +343,8 @@ describe("SessionRuntime 房间任务会话", () => {
 
 describe("SessionRuntime 回答里的文件链接", () => {
   it("项目内相对 / 绝对路径点开在文件面板并定位到行；项目外路径只显示文字；网页链接新标签打开", async () => {
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     apiMocks.listProjects.mockResolvedValue({ items: [{ id: "p1", rootPath: "/code/order" }] });
     apiMocks.readFile.mockImplementation(async (_projectId: string, path: string) => ({
       path,
@@ -407,9 +398,8 @@ describe("SessionRuntime 回答里的文件链接", () => {
 
 describe("SessionRuntime 工具确认卡", () => {
   it("发评论的确认卡在审批坞里；点「发出」按现有审批接口回 accept", async () => {
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     apiMocks.listApprovals.mockResolvedValue({
       items: [
         {

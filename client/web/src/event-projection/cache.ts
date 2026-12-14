@@ -2,9 +2,12 @@ import { BACKFILL_OMITTED_EVENT_TYPES } from "@suduo/client-contracts";
 import type { EventEnvelope, JsonValue } from "@suduo/client-contracts";
 
 /**
- * 会话事件的 localStorage 缓存。
- * 截断时优先对齐 turn 边界（consult 结论 Q1），
- * 避免回放从 turn 中段开始导致工作过程卡状态失真。
+ * 会话事件的 localStorage 缓存：只为打开会话时第一屏立刻有内容，本机账本才是真相源。
+ *
+ * - 存的是**最新的一段连续窗口**：窗口第一条之前的记录，下次打开时由历史接口从新到旧补
+ *   （session/history-loader.ts）。还没补上的缺口另一侧的事件、sticky 状态事件不进缓存。
+ * - 截断时优先对齐 turn 边界（consult 结论 Q1），避免窗口从 turn 中段开始导致工作过程卡状态失真。
+ * - 配额满时先丢最久没用的别的会话的缓存，不让先打开的几个大会话把配额占死。
  */
 
 const MAX_EVENTS = 2000;
@@ -17,36 +20,115 @@ const MAX_CHARS = 1_500_000;
 /** 与服务端回填同一口径：增量事件的最终态可以由 item.completed 重建，缓存放不下时先丢它们。 */
 const DELTA_EVENT_TYPES = new Set<string>(BACKFILL_OMITTED_EVENT_TYPES);
 
-function cacheStartKey(sessionId: string): string {
-  return `suduo.cacheStart.${sessionId}`;
+const EVENTS_KEY_PREFIX = "suduo.events.";
+const CURSOR_KEY_PREFIX = "suduo.cursor.";
+const LEGACY_START_KEY_PREFIX = "suduo.cacheStart.";
+/** 各会话缓存最近一次写入的时间（毫秒），配额满时据此淘汰最久没用的。 */
+const INDEX_KEY = "suduo.eventCacheIndex";
+/**
+ * 缓存格式的版本。旧版（没有这个键）存的事件不保证连续：开头回填到一半就离开时，留下的是
+ * 「开头几页 + 中间空着 + 末尾窗口」；现在的前提是「只有第一条之前还有没取的」，照旧缓存打开，中间那段永远不会去取。
+ * 所以版本对不上时把各会话的事件缓存整个清掉一次，之后打开由历史接口重新取。
+ */
+const VERSION_KEY = "suduo.eventCacheVersion";
+const CACHE_VERSION = "2";
+
+function ensureCacheVersion(): void {
+  if (localStorage.getItem(VERSION_KEY) === CACHE_VERSION) return;
+  const stale: string[] = [];
+  for (let position = 0; position < localStorage.length; position += 1) {
+    const key = localStorage.key(position);
+    if (
+      key !== null &&
+      (key.startsWith(EVENTS_KEY_PREFIX) || key.startsWith(CURSOR_KEY_PREFIX) || key.startsWith(LEGACY_START_KEY_PREFIX))
+    ) {
+      stale.push(key);
+    }
+  }
+  for (const key of stale) localStorage.removeItem(key);
+  localStorage.removeItem(INDEX_KEY);
+  localStorage.setItem(VERSION_KEY, CACHE_VERSION);
 }
 
+function eventsKey(sessionId: string): string {
+  return EVENTS_KEY_PREFIX + sessionId;
+}
+
+function cursorKey(sessionId: string): string {
+  return CURSOR_KEY_PREFIX + sessionId;
+}
+
+/** 旧版记「缓存首条序号」的键：现在窗口开头就是缓存的第一条，不再写它，遇到就清掉。 */
+function legacyStartKey(sessionId: string): string {
+  return LEGACY_START_KEY_PREFIX + sessionId;
+}
+
+function removeSessionCache(sessionId: string): void {
+  localStorage.removeItem(eventsKey(sessionId));
+  localStorage.removeItem(cursorKey(sessionId));
+  localStorage.removeItem(legacyStartKey(sessionId));
+}
+
+function readIndex(): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(INDEX_KEY) ?? "{}");
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const index: Record<string, number> = {};
+    for (const [sessionId, at] of Object.entries(parsed)) {
+      if (typeof at === "number" && Number.isFinite(at)) index[sessionId] = at;
+    }
+    return index;
+  } catch {
+    return {};
+  }
+}
+
+function writeIndex(index: Record<string, number>): void {
+  try {
+    localStorage.setItem(INDEX_KEY, JSON.stringify(index));
+  } catch {
+    // 索引只影响淘汰顺序：写不进去就算了，没记录的会话下次最先被淘汰。
+  }
+}
+
+/**
+ * 丢掉最久没用的另一个会话的缓存，腾出配额；没有别的会话可丢时返回 false。
+ * 索引里没有的（旧版写的）按最久没用算。
+ */
+function evictOldestOtherSession(currentSessionId: string): boolean {
+  const index = readIndex();
+  let victim: string | null = null;
+  let victimAt = Number.POSITIVE_INFINITY;
+  for (let position = 0; position < localStorage.length; position += 1) {
+    const key = localStorage.key(position);
+    if (key === null || !key.startsWith(EVENTS_KEY_PREFIX)) continue;
+    const sessionId = key.slice(EVENTS_KEY_PREFIX.length);
+    if (sessionId === currentSessionId) continue;
+    const at = index[sessionId] ?? 0;
+    if (at < victimAt) {
+      victim = sessionId;
+      victimAt = at;
+    }
+  }
+  if (victim === null) return false;
+  removeSessionCache(victim);
+  delete index[victim];
+  writeIndex(index);
+  return true;
+}
+
+/** 缓存的窗口，按序号升序；第一条之前的记录还要向历史接口取。 */
 export function loadEventCache(
   sessionId: string,
 ): EventEnvelope<string, JsonValue>[] {
   try {
+    ensureCacheVersion();
     const parsed = JSON.parse(
-      localStorage.getItem(`suduo.events.${sessionId}`) ?? "[]",
+      localStorage.getItem(eventsKey(sessionId)) ?? "[]",
     ) as EventEnvelope<string, JsonValue>[];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
-  }
-}
-
-/** 缓存首条账本序号；用于判断缓存是否缺少历史头部。 */
-export function loadEventCacheStart(sessionId: string): number | null {
-  try {
-    const value = localStorage.getItem(cacheStartKey(sessionId));
-    if (value === null) {
-      return null;
-    }
-    const start = Number(value);
-    return Number.isSafeInteger(start) && start >= 0 && String(start) === value
-      ? start
-      : null;
-  } catch {
-    return null;
   }
 }
 
@@ -90,12 +172,26 @@ function discardDeltasBeforeShrinking(
   return compact.length < events.length ? compact : null;
 }
 
+/**
+ * @param contiguousFrom 连续窗口的开头（history-loader 的 `contiguousFrom()`）：序号小于它的事件
+ * 与窗口之间还有没取回来的缺口，不存；没有缺口传 0。
+ */
 export function saveEventCache(
   sessionId: string,
   events: EventEnvelope<string, JsonValue>[],
+  contiguousFrom = 0,
 ): void {
-  let slice = truncateForEventLimit(events);
-  // 缓存只是回放加速，服务端事件账本才是真相源：存不下就丢旧事件，绝不向上抛。
+  const kept = contiguousFrom > 0 ? events.filter((event) => event.seq >= contiguousFrom) : events;
+  if (kept.length === 0) {
+    return;
+  }
+  try {
+    ensureCacheVersion();
+  } catch {
+    // 存储不可用：下面写入时照常降级。
+  }
+  let slice = truncateForEventLimit(kept);
+  // 缓存只是首屏加速，服务端事件账本才是真相源：存不下就丢旧事件，绝不向上抛。
   for (;;) {
     const serialized = JSON.stringify(slice);
     if (serialized.length > MAX_CHARS && slice.length > 8) {
@@ -108,24 +204,30 @@ export function saveEventCache(
       continue;
     }
     try {
-      localStorage.setItem(`suduo.events.${sessionId}`, serialized);
+      localStorage.setItem(eventsKey(sessionId), serialized);
       localStorage.setItem(
-        `suduo.cursor.${sessionId}`,
+        cursorKey(sessionId),
         String(slice.at(-1)?.seq ?? 0),
       );
-      localStorage.setItem(
-        cacheStartKey(sessionId),
-        String(slice.at(0)?.seq ?? 0),
-      );
+      localStorage.removeItem(legacyStartKey(sessionId));
+      const index = readIndex();
+      index[sessionId] = Date.now();
+      writeIndex(index);
       return;
     } catch {
+      // 配额满：先丢最久没用的别的会话的缓存再试；没有可丢的才缩自己。
+      try {
+        if (evictOldestOtherSession(sessionId)) {
+          continue;
+        }
+      } catch {
+        // 存储不可枚举时按原来的办法缩自己。
+      }
       if (slice.length <= 8) {
-        // 连极小分片都写不进（配额被占满/隐私模式）：清掉本会话旧缓存释放配额，
-        // 下次启动从服务端全量回放，不丢任何数据。
+        // 连极小分片都写不进（配额被别的数据占满/隐私模式）：清掉本会话旧缓存，
+        // 下次打开由历史接口取，不丢任何数据。
         try {
-          localStorage.removeItem(`suduo.events.${sessionId}`);
-          localStorage.removeItem(`suduo.cursor.${sessionId}`);
-          localStorage.removeItem(cacheStartKey(sessionId));
+          removeSessionCache(sessionId);
         } catch {
           // 忽略：存储完全不可用时降级为纯内存。
         }

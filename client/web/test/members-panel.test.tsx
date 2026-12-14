@@ -28,7 +28,7 @@ const apiMocks = vi.hoisted(() => ({
   agentSettings: vi.fn(),
   openTargets: vi.fn(),
   listLocalAgentsDetected: vi.fn(),
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(async () => ({ events: [], through: 0, more: false })),
   getSessionAiRules: vi.fn(),
   uploadAttachment: vi.fn(),
   uploadFileAttachment: vi.fn(),
@@ -36,7 +36,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(() => []),
-  loadEventCacheStart: vi.fn(() => 0),
   saveEventCache: vi.fn(),
 }));
 

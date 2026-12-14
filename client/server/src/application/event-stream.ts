@@ -1,4 +1,4 @@
-import type { EventEnvelope, JsonValue } from "@suduo/client-contracts";
+import type { EventEnvelope, JsonValue, SessionEventsHistoryPage } from "@suduo/client-contracts";
 import type { EventRepository } from "../infrastructure/db/repositories/event-repository.js";
 import type { EventBroker } from "./event-broker.js";
 
@@ -106,19 +106,19 @@ export class SessionEventStream {
   }
 
   /**
-   * 账本历史的紧凑只读分页。SSE 仍保留完整事件及既有 after 语义；
-   * 该读取专供缓存截断后的窗口补头。
+   * 账本历史的一页（从新到旧分页，紧凑）。SSE 保留完整事件及既有 after 语义；
+   * 前端打开会话先取最新一页、从 `through` 接 SSE，更早的再一页页往前取。
    */
-  backfill(input: {
+  history(input: {
     sessionId: string;
     after: number;
-    until: number;
+    before: number | null;
     limit: number;
-  }): EventEnvelope<string, JsonValue>[] {
-    return this.events.listBackfill(
+  }): SessionEventsHistoryPage {
+    return this.events.listHistoryPage(
       input.sessionId,
       input.after,
-      input.until,
+      input.before,
       input.limit,
     );
   }

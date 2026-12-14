@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentRuntime, StartThreadResult, StartTurnResult } from "@suduo/client-contracts";
 import { RemoteDeviceService } from "../src/application/remote-access/remote-devices.js";
@@ -38,6 +39,94 @@ class IdleRuntime implements AgentRuntime {
   async interrupt(): Promise<void> {}
   async *subscribe() {}
 }
+
+describe("前端静态产物的缓存与压缩（需求「会话打开加载优化」L10）", () => {
+  it("带内容哈希的产物长期缓存；index.html 与没带哈希的文件每次重新取", async () => {
+    const context = createMinimalHttpContext(new IdleRuntime(), { localAuth: new LocalAuth({ key: "static-cache-key-0123456789" }) });
+    contexts.push(context);
+    const webRoot = context.projectRoot;
+    mkdirSync(join(webRoot, "assets"), { recursive: true });
+    writeFileSync(join(webRoot, "index.html"), "<!doctype html><title>SuDuo</title>");
+    writeFileSync(join(webRoot, "assets", "index-CTcafeqp.js"), "console.log(1);\n");
+    writeFileSync(join(webRoot, "assets", "ibm-plex-sans-latin-400-normal-CDDApCn2.woff2"), Buffer.from([1, 2, 3]));
+    writeFileSync(join(webRoot, "assets", "theme-init.js"), "// theme\n");
+    const headers = { host: "127.0.0.1:8787" };
+
+    for (const url of ["/assets/index-CTcafeqp.js", "/assets/ibm-plex-sans-latin-400-normal-CDDApCn2.woff2"]) {
+      const hashed = await context.server.inject({ method: "GET", url, headers });
+      expect(hashed.statusCode).toBe(200);
+      // private：只进这台设备的浏览器缓存，不进中间的共享缓存。
+      expect(hashed.headers["cache-control"]).toBe("private, max-age=31536000, immutable");
+    }
+    // 名字里没有哈希的（theme-init.js 的最后一段只是个普通单词）与入口页：不缓存，升级后马上生效。
+    for (const url of ["/assets/theme-init.js", "/", "/sessions/abc"]) {
+      const plain = await context.server.inject({ method: "GET", url, headers });
+      expect(plain.statusCode).toBe(200);
+      expect(plain.headers["cache-control"]).toBe("no-cache");
+    }
+  });
+
+  it("文本类产物在请求方接受 gzip 时压缩后发（大的才压），不接受时原样发；图片字体不压", async () => {
+    const context = createMinimalHttpContext(new IdleRuntime(), { localAuth: new LocalAuth({ key: "static-gzip-key-0123456789" }) });
+    contexts.push(context);
+    const webRoot = context.projectRoot;
+    mkdirSync(join(webRoot, "assets"), { recursive: true });
+    const script = "export const text = " + JSON.stringify("会话打开加载优化 ".repeat(4_000)) + ";\n";
+    writeFileSync(join(webRoot, "index.html"), "<!doctype html><title>SuDuo</title>");
+    writeFileSync(join(webRoot, "assets", "index-Ab12Cd34.js"), script);
+    writeFileSync(join(webRoot, "assets", "small-Ab12Cd34.js"), "export {};\n");
+    const font = Buffer.alloc(20_000, 7);
+    writeFileSync(join(webRoot, "assets", "font-Ab12Cd34.woff2"), font);
+    const base = { host: "127.0.0.1:8787" };
+
+    // 发两次：第二次用的是记下的压缩结果，内容一样。
+    for (let round = 0; round < 2; round += 1) {
+      const packed = await context.server.inject({ method: "GET", url: "/assets/index-Ab12Cd34.js", headers: { ...base, "accept-encoding": "gzip, deflate, br" } });
+      expect(packed.statusCode).toBe(200);
+      expect(packed.headers["content-encoding"]).toBe("gzip");
+      expect(packed.headers["vary"]).toBe("Accept-Encoding");
+      expect(packed.headers["content-type"]).toContain("text/javascript");
+      expect(packed.rawPayload.byteLength).toBeLessThan(Buffer.byteLength(script) / 10);
+      expect(gunzipSync(packed.rawPayload).toString("utf8")).toBe(script);
+    }
+
+    const plain = await context.server.inject({ method: "GET", url: "/assets/index-Ab12Cd34.js", headers: base });
+    expect(plain.headers["content-encoding"]).toBeUndefined();
+    expect(plain.headers["vary"]).toBe("Accept-Encoding");
+    expect(plain.body).toBe(script);
+
+    const small = await context.server.inject({ method: "GET", url: "/assets/small-Ab12Cd34.js", headers: { ...base, "accept-encoding": "gzip" } });
+    expect(small.headers["content-encoding"]).toBeUndefined();
+    expect(small.body).toBe("export {};\n");
+
+    const binary = await context.server.inject({ method: "GET", url: "/assets/font-Ab12Cd34.woff2", headers: { ...base, "accept-encoding": "gzip" } });
+    expect(binary.headers["content-encoding"]).toBeUndefined();
+    expect(binary.rawPayload.equals(font)).toBe(true);
+
+    // 同名文件的内容变了（构建写到一半时被读到过）：记下的压缩结果不再沿用。
+    const rewritten = "export const text = " + JSON.stringify("重新写过的内容 ".repeat(5_000)) + ";\n";
+    writeFileSync(join(webRoot, "assets", "index-Ab12Cd34.js"), rewritten);
+    const fresh = await context.server.inject({ method: "GET", url: "/assets/index-Ab12Cd34.js", headers: { ...base, "accept-encoding": "gzip" } });
+    expect(gunzipSync(fresh.rawPayload).toString("utf8")).toBe(rewritten);
+  });
+
+  it("带哈希的文件不存在：404 不带长期缓存头（否则浏览器会把「没有这个文件」记上一年）", async () => {
+    const context = createMinimalHttpContext(new IdleRuntime(), { localAuth: new LocalAuth({ key: "static-missing-key-0123456789" }) });
+    contexts.push(context);
+    mkdirSync(join(context.projectRoot, "assets"), { recursive: true });
+    writeFileSync(join(context.projectRoot, "index.html"), "<!doctype html><title>SuDuo</title>");
+    for (const acceptEncoding of ["gzip", "identity"]) {
+      const missing = await context.server.inject({
+        method: "GET",
+        url: "/assets/index-Zz99Yy88.js",
+        headers: { host: "127.0.0.1:8787", "accept-encoding": acceptEncoding },
+      });
+      expect(missing.statusCode).toBe(404);
+      expect(missing.headers["cache-control"]).toBeUndefined();
+      expect(missing.headers["content-encoding"]).toBeUndefined();
+    }
+  });
+});
 
 describe("PWA 静态文件放行（manifest / sw.js / icons / apple-touch-icon）", () => {
   it("匿名可取（无需口令或远程设备凭据），媒体类型与缓存头正确，其余路由照旧回 index.html", async () => {

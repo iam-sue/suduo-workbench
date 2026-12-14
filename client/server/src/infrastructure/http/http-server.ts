@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, extname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import Fastify, {
   type FastifyInstance,
   type FastifyReply,
@@ -1115,8 +1117,8 @@ export function buildHttpServer(
     },
   );
 
-  server.get("/", async (_request, reply) =>
-    sendWebFile(reply, dependencies.webRoot, "index.html"),
+  server.get("/", async (request, reply) =>
+    sendWebFile(request, reply, dependencies.webRoot, "index.html"),
   );
 
   // pr9：设置页要把自检结果**内嵌成卡片**而不是跳这个 HTML 页
@@ -1152,6 +1154,7 @@ export function buildHttpServer(
       throw new ApiError(404, "NOT_FOUND", (t) => t.http.apiRouteNotFound);
     }
     return sendWebFile(
+      request,
       reply,
       dependencies.webRoot,
       isStaticWebAsset(path) ? path : "index.html",
@@ -1211,15 +1214,16 @@ export function buildHttpServer(
   );
 
   server.get<{ Params: { sessionId: string } }>(
-    "/api/v1/sessions/:sessionId/events/backfill",
-    async (request) => {
+    "/api/v1/sessions/:sessionId/events/history",
+    async (request, reply) => {
       // 与 SSE 一致，先确认会话存在，确保 404 语义不变。
       dependencies.sessions.get(request.params.sessionId);
-      const query = parseBackfillQuery(request.query);
-      return dependencies.eventStream.backfill({
+      const query = parseHistoryQuery(request.query);
+      const page = dependencies.eventStream.history({
         sessionId: request.params.sessionId,
         ...query,
       });
+      return sendCompressibleJson(request, reply, page);
     },
   );
 
@@ -2218,7 +2222,61 @@ function isStaticWebAsset(path: string): boolean {
   );
 }
 
+/**
+ * 构建产物里带内容哈希的文件（vite：`名字-8 位哈希.扩展名`）：内容变了名字就变，浏览器可以一直缓存。
+ * 哈希段要求含大写字母或数字，免得把 `theme-init.js` 这类普通名字当成带哈希的。
+ * 往 `web/public/assets/` 放不带哈希的文件时，名字别取成「连字符 + 8 位含数字或大写」的样子，否则会被长期缓存。
+ */
+const HASHED_WEB_ASSET = /^assets\/.+-(?=[a-z_-]*[A-Z0-9])[A-Za-z0-9_-]{8}\.[a-z0-9]+$/u;
+/** 压缩后明显变小的文本类产物；图片、字体本身已经压过。 */
+const COMPRESSIBLE_WEB_EXTENSIONS = new Set([".html", ".js", ".mjs", ".css", ".svg", ".webmanifest"]);
+/**
+ * 带哈希的产物压缩一次就记下，不用每次请求重压几兆的脚本。连同大小与修改时间一起记：
+ * 构建正在写文件时读到的半截内容，文件写完后不会被继续沿用。
+ */
+const compressedWebAssets = new Map<string, { size: number; mtimeMs: number; body: Buffer }>();
+
+function acceptsGzip(request: FastifyRequest): boolean {
+  return /(^|,)\s*gzip\s*(;|,|$)/iu.test(String(request.headers["accept-encoding"] ?? ""));
+}
+
+async function readWebFile(
+  absolutePath: string,
+  gzip: boolean,
+  remember: boolean,
+): Promise<{ body: Buffer; gzip: boolean }> {
+  if (!gzip) {
+    return { body: await readFile(absolutePath), gzip: false };
+  }
+  const info = remember ? await stat(absolutePath) : null;
+  if (info !== null) {
+    const remembered = compressedWebAssets.get(absolutePath);
+    if (remembered !== undefined && remembered.size === info.size && remembered.mtimeMs === info.mtimeMs) {
+      return { body: remembered.body, gzip: true };
+    }
+  }
+  const content = await readFile(absolutePath);
+  if (content.byteLength < COMPRESS_MIN_BYTES) {
+    return { body: content, gzip: false };
+  }
+  const body = await gzipAsync(content, { level: 6 });
+  // 读的途中文件又变了（大小对不上）就不记，下次重读。
+  if (info !== null && info.size === content.byteLength) {
+    compressedWebAssets.set(absolutePath, { size: info.size, mtimeMs: info.mtimeMs, body });
+  }
+  return { body, gzip: true };
+}
+
+/**
+ * 发前端静态文件。手机经隧道打开时，这些文件是每次冷启动都要拿的：
+ * - 带内容哈希的产物让浏览器长期缓存（`private`：只进这台设备的浏览器缓存，不进中间的共享缓存）；
+ *   其余（index.html、sw.js、清单等）每次都重新取，升级后马上生效。
+ * - 文本类产物在请求方接受时用 gzip（主脚本 3.5 MB → 约 1 MB）。
+ *
+ * 缓存头在读到文件之后才设：文件不存在时的 404 若带着长期缓存头，浏览器可能把「没有这个文件」记上一年。
+ */
 async function sendWebFile(
+  request: FastifyRequest,
   reply: FastifyReply,
   webRoot: string,
   relativePath: string,
@@ -2227,9 +2285,11 @@ async function sendWebFile(
     throw new ApiError(404, "NOT_FOUND", (t) => t.http.staticFileNotFound);
   }
   const absolutePath = resolve(webRoot, relativePath);
-  let content: Buffer;
+  const hashed = HASHED_WEB_ASSET.test(relativePath);
+  const compressible = COMPRESSIBLE_WEB_EXTENSIONS.has(extname(relativePath));
+  let file: { body: Buffer; gzip: boolean };
   try {
-    content = await readFile(absolutePath);
+    file = await readWebFile(absolutePath, compressible && acceptsGzip(request), hashed);
   } catch (error) {
     throw new ApiError(404, "NOT_FOUND", (t) => t.http.webBuildMissing, undefined, {
       cause: error,
@@ -2240,11 +2300,11 @@ async function sendWebFile(
       "Content-Security-Policy",
       "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self'",
     )
+    .header("Cache-Control", hashed ? "private, max-age=31536000, immutable" : "no-cache")
     .type(staticMediaType(relativePath));
-  if (relativePath === "sw.js") {
-    reply.header("Cache-Control", "no-cache");
-  }
-  return reply.send(content);
+  if (compressible) reply.header("Vary", "Accept-Encoding");
+  if (file.gzip) reply.header("Content-Encoding", "gzip");
+  return reply.send(file.body);
 }
 
 function staticMediaType(path: string): string {
@@ -2530,29 +2590,52 @@ function parseCursor(value: unknown): number | null {
   return cursor;
 }
 
-const MAX_BACKFILL_LIMIT = 500;
 /** 一次最多确认多少个路径是否存在。 */
 const EXISTING_FILES_LIMIT = 200;
 
-function parseBackfillQuery(queryValue: unknown): {
+const gzipAsync = promisify(gzip);
+
+const MAX_HISTORY_LIMIT = 1000;
+const DEFAULT_HISTORY_LIMIT = 400;
+
+function parseHistoryQuery(queryValue: unknown): {
   after: number;
-  until: number;
+  before: number | null;
   limit: number;
 } {
   const query = queryObject(queryValue);
   const after = parseNonNegativeInteger(query["after"] ?? "0", "after");
-  if (query["until"] === undefined) {
-    throw validation((t) => t.http.untilRequired);
+  const before = query["before"] === undefined ? null : parseNonNegativeInteger(query["before"], "before");
+  const limit = parseNonNegativeInteger(query["limit"] ?? String(DEFAULT_HISTORY_LIMIT), "limit");
+  if (before !== null && before <= after) {
+    throw validation((t) => t.http.beforeAfterAfter);
   }
-  const until = parseNonNegativeInteger(query["until"], "until");
-  const limit = parseNonNegativeInteger(query["limit"] ?? String(MAX_BACKFILL_LIMIT), "limit");
-  if (until < after) {
-    throw validation((t) => t.http.untilBeforeAfter);
+  if (limit < 1 || limit > MAX_HISTORY_LIMIT) {
+    throw validation((t) => t.http.limitRange(MAX_HISTORY_LIMIT));
   }
-  if (limit < 1 || limit > MAX_BACKFILL_LIMIT) {
-    throw validation((t) => t.http.limitRange(MAX_BACKFILL_LIMIT));
+  return { after, before, limit };
+}
+
+/** 小于这个字节数的响应不压缩：压缩头的开销抵不上省下的。 */
+const COMPRESS_MIN_BYTES = 8 * 1024;
+
+/**
+ * 发一份 JSON；请求方接受 gzip 且正文够大时压缩后再发。
+ * 只给体积大、会经隧道传到别的设备的只读响应用（会话历史），不是全局压缩。
+ */
+async function sendCompressibleJson(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  body: unknown,
+): Promise<FastifyReply> {
+  const json = Buffer.from(JSON.stringify(body), "utf8");
+  reply.type("application/json; charset=utf-8").header("Vary", "Accept-Encoding");
+  if (json.byteLength < COMPRESS_MIN_BYTES || !acceptsGzip(request)) {
+    return reply.send(json);
   }
-  return { after, until, limit };
+  // 异步压缩，不占住事件循环；级别取速度与体积的折中。
+  const compressed = await gzipAsync(json, { level: 5 });
+  return reply.header("Content-Encoding", "gzip").send(compressed);
 }
 
 function parseNonNegativeInteger(value: string, name: string): number {

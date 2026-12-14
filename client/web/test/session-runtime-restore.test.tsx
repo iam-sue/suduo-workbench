@@ -4,10 +4,11 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, GitCheckpointDto, JsonValue, SessionDto } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -33,7 +34,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -135,8 +135,7 @@ async function openRestoreDialog(items: GitCheckpointDto[]): Promise<string> {
 beforeEach(() => {
   window.localStorage.clear();
   cacheMocks.loadEventCache.mockReturnValue(TURN_EVENTS);
-  cacheMocks.loadEventCacheStart.mockReturnValue(null);
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });

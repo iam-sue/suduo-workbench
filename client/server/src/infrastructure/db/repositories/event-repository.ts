@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   BACKFILL_LATEST_ONLY_EVENT_TYPES,
   BACKFILL_OMITTED_EVENT_TYPES,
+  HISTORY_STICKY_EVENT_TYPES,
   type EventEnvelope,
   type JsonValue,
   type SessionContextUsageDto,
@@ -36,6 +37,14 @@ export interface AppendEventInput {
 export interface AppendEventResult {
   event: EventRecord;
   inserted: boolean;
+}
+
+/** `listHistoryPage` 的结果，对应契约 `SessionEventsHistoryPage`。 */
+export interface EventHistoryPage {
+  events: EventRecord[];
+  through: number;
+  more: boolean;
+  sticky?: EventRecord[];
 }
 
 interface EventRow {
@@ -149,7 +158,8 @@ export class EventRepository {
   }
 
   /**
-   * 仅供历史回放使用的紧凑事件页。流式增量由 item.completed 中的完整内容
+   * 从旧到新的紧凑事件页（会话读取器整段读历史用；界面取历史走 listHistoryPage）。
+   * 流式增量由 item.completed 中的完整内容
    * 替代，故在 SQL 层过滤，避免先 LIMIT 再过滤导致页面有效事件不足。
    * 快照类（usage.updated）只保留区间内最后一条：分页推进时区间上界不变，
    * 该条恰好出现在覆盖它的那一页，历史回放仍能得到最终值。
@@ -175,6 +185,180 @@ export class EventRepository {
       )
       .all<EventRow>({ sessionId, afterSeq, throughSeq, limit })
       .map(mapEvent);
+  }
+
+  /**
+   * 历史的一页：区间（afterSeq，beforeSeq）里**最新**的 `limit` 条紧凑事件，按序号升序。
+   * beforeSeq 为 null = 取到账本当前最后一条。
+   *
+   * - 紧凑：流式增量由 item.completed 里的完整内容替代，在 SQL 层过滤（先过滤再 LIMIT，页不会被增量占满）；
+   *   快照类（usage.updated 等）只留区间内最后一条。
+   * - 页头对齐：区间里这一页之前还有事件时，页头挪到页内第一条 message.submitted / turn.started，
+   *   窗口不从一轮的中间开始；页内没有边界（单轮超过一页）就不挪。
+   * - 没写完的条目：页的序号范围里，所属条目还没有 item.completed 的增量照常带上，不占 limit——
+   *   那时它们是内容的唯一来源。按条目判定，不看回合。
+   * - sticky：beforeSeq 为 null 时，只看最后一条的状态事件若比这一页更早，另行带上；
+   *   还在运行的回合若开始于这一页之前，它的 turn.started 也带上（没有它界面不知道有回合在跑）。
+   *
+   * better-sqlite3 是同步的：这里的几条查询之间不会插进写入，through 与 events 是同一时刻的账本。
+   */
+  listHistoryPage(
+    sessionId: string,
+    afterSeq: number,
+    beforeSeq: number | null,
+    limit: number,
+  ): EventHistoryPage {
+    const through = this.maxSeq(sessionId);
+    const upperSeq = beforeSeq ?? through + 1;
+    const rows = this.database
+      .prepare(
+        [
+          "SELECT * FROM events",
+          "WHERE session_id = @sessionId AND seq > @afterSeq AND seq < @upperSeq",
+          `AND type NOT IN (${sqlStringList(BACKFILL_OMITTED_EVENT_TYPES)})`,
+          `AND (type NOT IN (${sqlStringList(BACKFILL_LATEST_ONLY_EVENT_TYPES)}) OR seq = (`,
+          "SELECT MAX(latest.seq) FROM events latest",
+          "WHERE latest.session_id = @sessionId AND latest.type = events.type",
+          "AND latest.seq > @afterSeq AND latest.seq < @upperSeq))",
+          "ORDER BY seq DESC LIMIT @limit",
+        ].join(" "),
+      )
+      // 多取一条只为知道这一页之前还有没有。
+      .all<EventRow>({ sessionId, afterSeq, upperSeq, limit: limit + 1 });
+    const more = rows.length > limit;
+    let page = (more ? rows.slice(0, limit) : rows).reverse();
+    if (more && !isHistoryBoundary(page[0])) {
+      const boundary = page.findIndex(isHistoryBoundary);
+      if (boundary > 0) {
+        page = page.slice(boundary);
+      }
+    }
+    const pageStartSeq = page[0]?.seq ?? upperSeq;
+    // 这一页已经取到区间下界时，增量也从下界取起：追平时常见「上次之后只有逐字增量、没有新的紧凑事件」，
+    // 只按页头取会把它们漏掉。页被截断时，页头之前的增量由更早的页带。
+    const unfinished = this.listUnfinishedItemDeltas(sessionId, more ? pageStartSeq : afterSeq + 1, upperSeq);
+    const events = (
+      unfinished.length === 0
+        ? page
+        : [...page, ...unfinished].sort((left, right) => left.seq - right.seq)
+    ).map(mapEvent);
+    if (beforeSeq !== null) {
+      return { events, through, more };
+    }
+    const sticky: EventRecord[] = [];
+    for (const type of HISTORY_STICKY_EVENT_TYPES) {
+      const row = this.database
+        .prepare(
+          "SELECT * FROM events WHERE session_id = @sessionId AND type = @type AND seq < @pageStartSeq ORDER BY seq DESC LIMIT 1",
+        )
+        .get<EventRow>({ sessionId, type, pageStartSeq });
+      // 页里已经有更新的同类事件时不用带更早的。
+      if (row && !page.some((event) => event.type === type)) {
+        sticky.push(mapEvent(row));
+      }
+    }
+    // 单轮超过一页时页头落在这一轮中间。还在跑的回合没有 turn.started，界面会当成没有回合在运行：
+    // 状态不对、没有停止入口、这时发的消息不排队。
+    for (const row of this.listRunningTurnStarts(sessionId, pageStartSeq)) {
+      sticky.push(mapEvent(row));
+    }
+    sticky.sort((left, right) => left.seq - right.seq);
+    return { events, through, more, sticky };
+  }
+
+  /** 还没有终态的回合里，开始于 beforeSeq 之前的那些的 turn.started。 */
+  private listRunningTurnStarts(sessionId: string, beforeSeq: number): EventRow[] {
+    return this.database
+      .prepare(
+        [
+          "SELECT * FROM events started",
+          "WHERE started.session_id = @sessionId AND started.type = 'turn.started'",
+          "AND started.turn_ref IS NOT NULL AND started.seq < @beforeSeq",
+          "AND NOT EXISTS (",
+          "SELECT 1 FROM events ended",
+          "WHERE ended.session_id = @sessionId AND ended.turn_ref = started.turn_ref AND ended.seq > started.seq",
+          "AND ended.type IN ('turn.started', 'turn.completed', 'turn.interrupted', 'turn.start-failed'))",
+          "ORDER BY started.seq ASC",
+        ].join(" "),
+      )
+      .all<EventRow>({ sessionId, beforeSeq });
+  }
+
+  /**
+   * 序号在 [fromSeq, upperSeq) 里、所属条目还没有 item.completed 的增量事件。
+   *
+   * 按条目判定，不看它所在的回合有没有正常结束：后台工具的进度在发起它的回合正常结束之后才来；
+   * 回合失败、被中断、或账本里没有它的生命周期事件时，没写完的条目也只有增量这一份内容。
+   * 正在跑的命令输出多时这里会很大（没有上限）：这些增量是内容的唯一来源，截掉就是丢内容。
+   *
+   * 分三步，绝大多数页只走第一步——只读这一段自己的行（取这一页时本来就要读），不去翻这一段之后的账本：
+   * 1. 这一段里有增量、但这一段里没有完成事件的条目；
+   * 2. 有的话，往后找它们的完成事件（条目被页的边界切开时就在紧后面），找齐就停；
+   * 3. 剩下的才是没写完的，取它们在这一段里的增量。
+   */
+  private listUnfinishedItemDeltas(
+    sessionId: string,
+    fromSeq: number,
+    upperSeq: number,
+  ): EventRow[] {
+    if (fromSeq >= upperSeq) {
+      return [];
+    }
+    const deltaItemId = "COALESCE(json_extract(payload_json, '$.itemId'), '')";
+    const doneItemId = "COALESCE(json_extract(payload_json, '$.item.id'), json_extract(payload_json, '$.itemId'), '')";
+    const range = { sessionId, fromSeq, upperSeq };
+    const pending = new Set(
+      this.database
+        .prepare(
+          [
+            `SELECT DISTINCT ${deltaItemId} AS item_id FROM events`,
+            "WHERE session_id = @sessionId AND seq >= @fromSeq AND seq < @upperSeq",
+            `AND type IN (${sqlStringList(BACKFILL_OMITTED_EVENT_TYPES)})`,
+            `AND ${deltaItemId} NOT IN (`,
+            `SELECT ${doneItemId} FROM events`,
+            "WHERE session_id = @sessionId AND type = 'item.completed' AND seq >= @fromSeq AND seq < @upperSeq)",
+          ].join(" "),
+        )
+        .all<{ item_id: string }>(range)
+        .map((row) => row.item_id),
+    );
+    if (pending.size === 0) {
+      return [];
+    }
+    // 一批一批往后看，找齐就停：被页的边界切开的条目，完成事件就在紧后面，不用把之后的账本都翻一遍。
+    const later = this.database.prepare(
+      [
+        `SELECT seq, ${doneItemId} AS item_id FROM events`,
+        "WHERE session_id = @sessionId AND type = 'item.completed' AND seq >= @cursor",
+        "ORDER BY seq ASC LIMIT @batch",
+      ].join(" "),
+    );
+    const batch = 200;
+    for (let cursor = upperSeq; ; ) {
+      const rows = later.all<{ seq: number; item_id: string }>({ sessionId, cursor, batch });
+      for (const row of rows) {
+        pending.delete(row.item_id);
+      }
+      if (pending.size === 0) {
+        return [];
+      }
+      const last = rows.at(-1);
+      if (rows.length < batch || last === undefined) {
+        break;
+      }
+      cursor = last.seq + 1;
+    }
+    return this.database
+      .prepare(
+        [
+          "SELECT * FROM events",
+          "WHERE session_id = @sessionId AND seq >= @fromSeq AND seq < @upperSeq",
+          `AND type IN (${sqlStringList(BACKFILL_OMITTED_EVENT_TYPES)})`,
+          `AND ${deltaItemId} IN (SELECT value FROM json_each(@itemIds))`,
+          "ORDER BY seq ASC",
+        ].join(" "),
+      )
+      .all<EventRow>({ ...range, itemIds: JSON.stringify([...pending]) });
   }
 
   listRunningTurnRefs(sessionId: string): TurnRef[] {
@@ -545,6 +729,11 @@ export class EventRepository {
       .get<{ seq: number }>({ sessionId });
     return row?.seq ?? 0;
   }
+}
+
+/** 历史页的页头对齐到这两类事件：一条用户消息、或一个回合的开始。 */
+function isHistoryBoundary(row: Pick<EventRow, "type"> | undefined): boolean {
+  return row !== undefined && (row.type === "message.submitted" || row.type === "turn.started");
 }
 
 /** 契约里的事件类型常量拼成 SQL 字面量列表；类型名只含小写字母、点与连字符。 */

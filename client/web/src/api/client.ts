@@ -80,7 +80,6 @@ import type {
   ListDeskResponse,
   UpdateSessionUnreadRequest,
   CreateSessionRequest,
-  EventEnvelope,
   FileContentDto,
   FileIndexResponse,
   GitCheckpointDto,
@@ -162,9 +161,9 @@ import type {
   SendMessageRequest,
   SessionContextDto,
   SessionDto,
+  SessionEventsHistoryPage,
   SessionListExternalItemDto,
   SessionKind,
-  JsonValue,
   UpdateSessionRequest,
   ListRequirementItemsResponse,
   LocalDirectoryListingDto,
@@ -1074,16 +1073,22 @@ export const api = {
   continueSession: (sessionId: string, body: SessionStartOptions) =>
     request<SessionDto>(`/api/v2/sessions/${encodeURIComponent(sessionId)}/continue`, { method: "POST", body }),
 
-  backfillSessionEvents: (
+  /**
+   * 会话历史的一页（紧凑、从新到旧分页）：不给 before 取 after 之后的最新一页，
+   * 给了 before 取（after，before）里最新的一页。见 session/history-loader.ts。
+   */
+  sessionEventsHistory: (
     sessionId: string,
-    input: { after: number; until: number; limit: number },
+    input: { after: number; before?: number; limit: number },
+    options: { signal?: AbortSignal } = {},
   ) =>
-    request<EventEnvelope<string, JsonValue>[]>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events/backfill${queryString({
+    request<SessionEventsHistoryPage>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events/history${queryString({
         after: String(input.after),
-        until: String(input.until),
+        ...(input.before === undefined ? {} : { before: String(input.before) }),
         limit: String(input.limit),
       })}`,
+      options.signal === undefined ? {} : { signal: options.signal },
     ),
 
   /** 后写生效（ADR-0004）：不带 If-Match。 */

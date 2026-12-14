@@ -7,6 +7,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 
 const apiMocks = vi.hoisted(() => ({
   listAllSessions: vi.fn(),
@@ -31,7 +32,7 @@ const apiMocks = vi.hoisted(() => ({
   agentModels: vi.fn(),
   codexModels: vi.fn(),
   openTargets: vi.fn(),
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSessionAiRules: vi.fn(),
   listRequirements: vi.fn(),
   createRequirementsProjectSession: vi.fn(),
@@ -240,7 +241,7 @@ beforeEach(() => {
   apiMocks.agentModels.mockResolvedValue({ items: [], models: [], source: "agent" });
   apiMocks.codexModels.mockResolvedValue({ items: [], models: [], source: "agent" });
   apiMocks.openTargets.mockResolvedValue({ targets: ["open"] });
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSessionAiRules.mockResolvedValue(null);
   apiMocks.listRequirements.mockResolvedValue({
     items: [{ id: "req-1", number: 12, title: "订单导出加 CSV" }],

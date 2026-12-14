@@ -70,9 +70,8 @@ export const http = {
   projectStateInvalid: "项目 state 查询参数无效",
   sessionStateInvalid: "会话 state 查询参数无效",
   approvalStatusInvalid: "审批 status 查询参数无效",
-  untilRequired: "历史回放必须提供 until",
-  untilBeforeAfter: "until 必须大于等于 after",
-  /** name 是查询参数名（after、until、limit，或「after/Last-Event-ID」）。 */
+  beforeAfterAfter: "before 必须大于 after",
+  /** name 是查询参数名（after、before、limit，或「after/Last-Event-ID」）。 */
   nonNegativeInteger: (name: string) => `${name} 必须是大于等于 0 的整数`,
   /** 来源限制：只接受本机地址、拒绝跨源写请求。 */
   hostMissing: "缺少 Host 请求头",

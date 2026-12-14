@@ -4,10 +4,11 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -26,7 +27,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -101,11 +101,10 @@ async function settle(rounds = 6): Promise<void> {
 beforeEach(() => {
   MockEventSource.instances = [];
   cacheMocks.loadEventCache.mockReturnValue([]);
-  // 缓存从 seq 5 起被截断：SessionRuntime 会先经 HTTP 回填 1..4。
-  cacheMocks.loadEventCacheStart.mockReturnValue(5);
-  apiMocks.backfillSessionEvents
-    .mockResolvedValueOnce([envelope(3, "turn.started", "T1")])
-    .mockResolvedValue([]);
+  // 这台设备上没有缓存：SessionRuntime 先经历史接口取最新一页。
+  apiMocks.sessionEventsHistory
+    .mockResolvedValueOnce(historyPage([envelope(3, "turn.started", "T1")]))
+    .mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });
@@ -260,9 +259,8 @@ describe("SessionRuntime 队列出队节拍（PR5）", () => {
       items: [{ id: "k", text: "", skill: { name: "review", path: "/repo/.codex/skills/review" }, attachmentIds: [] }], status: "waiting",
     }));
     // 没有回合在跑：回填不给 turn.started
-    apiMocks.backfillSessionEvents.mockReset();
-    apiMocks.backfillSessionEvents.mockResolvedValue([]);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
+    apiMocks.sessionEventsHistory.mockReset();
+    apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     expect(q(node, "queue-paused")?.getAttribute("data-reason")).toBe("restored");

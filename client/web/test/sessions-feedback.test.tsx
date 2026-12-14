@@ -4,10 +4,11 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { SessionDto } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   deleteSession: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
@@ -84,7 +85,7 @@ class MockEventSource {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.deleteSession.mockResolvedValue(undefined);
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });

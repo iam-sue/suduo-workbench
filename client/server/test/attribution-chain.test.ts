@@ -7,6 +7,7 @@ import type {
   EventEnvelope,
   JsonValue,
   RuntimeEventDraft,
+  SessionEventsHistoryPage,
   StartThreadResult,
   StartTurnInput,
   StartTurnResult,
@@ -23,7 +24,7 @@ import {
 /**
  * PR2 归属机制整链（需求 4.2 / 4.7，技术设计 §二.1）：
  * POST 消息 → 服务端先入账 message.submitted（带 clientTurnId）→ Codex 通知经 normalizer
- * 原样保留 `item.clientId` 与真实 turnId → ingestor / 账本 → SSE 与 HTTP 回填两条读取路径。
+ * 原样保留 `item.clientId` 与真实 turnId → ingestor / 账本 → SSE 与 HTTP 历史接口两条读取路径。
  *
  * 前端 reducer 不在本包（server typecheck 的 rootDir 是 client/server），两层共享同一份静态
  * fixture：本测试证明真实链路产出的事件形状与 fixture 一致，web 的 reducer 测试消费同一份
@@ -81,7 +82,7 @@ describe("PR2 归属整链：clientId → 真实 turnId", () => {
         responded = true;
         return response;
       });
-      // 服务端先入账 message.submitted 再启动 turn：从回填端点等到它，拿到 B 的关联键。
+      // 服务端先入账 message.submitted 再启动 turn：从历史接口等到它，拿到 B 的关联键。
       const submittedB = await waitFor(async () => {
         const events = await backfill(base, sessionId);
         return events.find((event) => event.type === "message.submitted" && (event.payload as { clientTurnId?: string }).clientTurnId !== clientA) ?? null;
@@ -171,9 +172,9 @@ function normalizeEvents(
 }
 
 async function backfill(base: string, sessionId: string): Promise<EventEnvelope<string, JsonValue>[]> {
-  const response = await fetch(`${base}/api/v1/sessions/${sessionId}/events/backfill?after=0&until=1000000&limit=500`);
+  const response = await fetch(`${base}/api/v1/sessions/${sessionId}/events/history?after=0&limit=1000`);
   expect(response.status).toBe(200);
-  return (await response.json()) as EventEnvelope<string, JsonValue>[];
+  return ((await response.json()) as SessionEventsHistoryPage).events;
 }
 
 async function waitFor<T>(probe: () => Promise<T | null>, timeoutMs = 10_000): Promise<T> {

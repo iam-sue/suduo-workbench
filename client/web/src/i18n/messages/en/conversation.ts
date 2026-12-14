@@ -424,7 +424,10 @@ export const conversation = {
     },
   },
   stream: {
+    loading: "Loading…",
     loadingHistory: "Loading earlier history…",
+    historyFailed: "Couldn't load earlier history",
+    historyRetry: "Retry",
     newContent: "New updates",
   },
   turn: {

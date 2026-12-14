@@ -5,11 +5,12 @@ import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contrac
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { message, signedInSettings } from "./fixtures/rooms.js";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   codexStatusUrl: vi.fn(() => "/api/v1/codex/status?locale=zh-CN"),
   getSession: vi.fn(),
   getSessionContext: vi.fn(),
@@ -31,7 +32,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -172,8 +172,7 @@ beforeEach(() => {
   }));
 
   cacheMocks.loadEventCache.mockReturnValue([]);
-  cacheMocks.loadEventCacheStart.mockReturnValue(null);
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });
@@ -282,6 +281,77 @@ describe("openVisibleEventSource", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
     expect(flags).toEqual([false]);
     handle.close();
+  });
+});
+
+describe("openVisibleEventSource · beforeConnect", () => {
+  it("每次建连前先等 beforeConnect 结束，再按那时的最新地址建连；失败也照样建连", async () => {
+    let seq = 1;
+    const phases: boolean[] = [];
+    let release: (() => void) | null = null;
+    let fail: ((reason: Error) => void) | null = null;
+    const handle = openVisibleEventSource({
+      url: () => `/api/test?after=${String(seq)}`,
+      beforeConnect: ({ reconnected }) => {
+        phases.push(reconnected);
+        return new Promise<void>((resolve, reject) => {
+          release = () => {
+            seq += 10;
+            resolve();
+          };
+          fail = reject;
+        });
+      },
+      onConnect: () => undefined,
+    });
+
+    // 还在等：不建连。
+    expect(FakeEventSource.instances).toHaveLength(0);
+    release!();
+    await Promise.resolve();
+    await Promise.resolve();
+    // 地址取的是 beforeConnect 结束之后的值（追平后的最新序号）。
+    expect(FakeEventSource.instances.map((es) => es.url)).toEqual(["/api/test?after=11"]);
+
+    // 从后台回来：再走一次，这次失败——仍然建连（由调用方决定怎么退回）。
+    setVisibility("hidden");
+    vi.advanceTimersByTime(BACKGROUND_DISCONNECT_DELAY_MS);
+    setVisibility("visible");
+    expect(phases).toEqual([false, true]);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    fail!(new Error("offline"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeEventSource.instances.map((es) => es.url)).toEqual(["/api/test?after=11", "/api/test?after=11"]);
+    handle.close();
+  });
+
+  it("等 beforeConnect 期间转入后台或被关闭：这一次作废，不建连", async () => {
+    const releases: Array<() => void> = [];
+    const handle = openVisibleEventSource({
+      url: "/api/test",
+      beforeConnect: () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+      onConnect: () => undefined,
+    });
+
+    // 等的时候切到后台满 10 秒：回来后重新走一遍，先前那次即使结束也不建连。
+    setVisibility("hidden");
+    vi.advanceTimersByTime(BACKGROUND_DISCONNECT_DELAY_MS);
+    releases[0]!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeEventSource.instances).toHaveLength(0);
+
+    setVisibility("visible");
+    expect(releases).toHaveLength(2);
+    handle.close();
+    releases[1]!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeEventSource.instances).toHaveLength(0);
   });
 });
 
@@ -420,7 +490,17 @@ describe("各实时订阅在页面隐藏断开与恢复重连后的补齐", () =
     expect(firstWatcher!.closed).toBe(true);
     expect(firstStream!.closed).toBe(true);
 
-    // 回到前台：两条都重建；会话流带 after=4，同时触发文件、改动、审批刷新。
+    // 离开期间账本里多了两条（一条完整的回复、回合结束）。
+    apiMocks.sessionEventsHistory.mockClear();
+    apiMocks.sessionEventsHistory.mockResolvedValue(
+      historyPage([
+        envelope(5, "item.completed", "T1", { item: { type: "agentMessage", id: "m1", text: "离开期间写完的回答" } }),
+        envelope(6, "turn.completed", "T1", { turn: { id: "T1", status: "completed" } }),
+      ]),
+    );
+
+    // 回到前台：两条都重建；会话流先经历史接口一次取回 seq 4 之后的内容，再从账本最后一条（6）接实时，
+    // 不把离开期间的事件逐条重放；同时触发文件、改动、审批刷新。
     await act(async () => {
       setVisibility("visible");
     });
@@ -430,7 +510,9 @@ describe("各实时订阅在页面隐藏断开与恢复重连后的补齐", () =
     const streams = FakeEventSource.instances.filter((es) => es.url.includes("/events?after="));
     expect(watchers).toHaveLength(2);
     expect(streams).toHaveLength(2);
-    expect(streams[1]!.url).toContain("/events?after=4");
+    expect(apiMocks.sessionEventsHistory.mock.calls[0]?.slice(0, 2)).toEqual(["s1", { after: 4, limit: 400 }]);
+    expect(streams[1]!.url).toContain("/events?after=6");
+    expect(container?.textContent).toContain("离开期间写完的回答");
     expect(apiMocks.listFiles.mock.calls.length).toBeGreaterThan(filesCallsBefore);
     expect(apiMocks.listChanges.mock.calls.length).toBeGreaterThan(changesCallsBefore);
     expect(apiMocks.listApprovals.mock.calls.length).toBeGreaterThan(approvalsCallsBefore);

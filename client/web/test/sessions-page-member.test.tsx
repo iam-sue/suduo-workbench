@@ -6,6 +6,7 @@ import type { SessionDto, SessionListItemDto, SessionMembersDto } from "@suduo/c
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 
 const apiMocks = vi.hoisted(() => ({
   listAllSessions: vi.fn(),
@@ -27,13 +28,12 @@ const apiMocks = vi.hoisted(() => ({
   modelProvider: vi.fn(),
   agentSettings: vi.fn(),
   openTargets: vi.fn(),
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSessionAiRules: vi.fn(),
 }));
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(() => []),
-  loadEventCacheStart: vi.fn(() => 0),
   saveEventCache: vi.fn(),
 }));
 
@@ -194,7 +194,7 @@ beforeEach(() => {
   apiMocks.modelProvider.mockResolvedValue(null);
   apiMocks.agentSettings.mockResolvedValue(null);
   apiMocks.openTargets.mockResolvedValue({ targets: ["open"] });
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSessionAiRules.mockResolvedValue(null);
 });
 

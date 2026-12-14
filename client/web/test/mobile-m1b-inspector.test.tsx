@@ -4,6 +4,7 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contracts";
 import { DESKTOP_QUERY, PHONE_QUERY } from "../src/ui/layout-tier.js";
 
@@ -12,7 +13,7 @@ const monacoProbe = vi.hoisted(() => ({
 }));
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -47,7 +48,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -168,8 +168,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 
   cacheMocks.loadEventCache.mockReturnValue([]);
-  cacheMocks.loadEventCacheStart.mockReturnValue(0);
-  apiMocks.backfillSessionEvents.mockResolvedValue([]);
+  apiMocks.sessionEventsHistory.mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });
@@ -323,7 +322,6 @@ describe("SessionRuntime 手机档全屏检查面板与 URL 同步", () => {
 
   it("从会话回答里的文件链接打开文件：不在改动里落到 ?panel=files&file=，在改动里落到 ?panel=changes&file=，返回回到面板", async () => {
     stubViewportWidth(393);
-    cacheMocks.loadEventCacheStart.mockReturnValue(null);
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     const stream = MockEventSource.instances.find((instance) => instance.url.includes("/events?after="));

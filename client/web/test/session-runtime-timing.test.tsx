@@ -4,10 +4,11 @@ import { TooltipProvider } from "../src/components/ui/tooltip.js";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contracts";
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -25,7 +26,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -100,11 +100,10 @@ async function settle(rounds = 6): Promise<void> {
 beforeEach(() => {
   MockEventSource.instances = [];
   cacheMocks.loadEventCache.mockReturnValue([]);
-  // 缓存从 seq 5 起被截断：SessionRuntime 会先经 HTTP 回填 1..4。
-  cacheMocks.loadEventCacheStart.mockReturnValue(5);
-  apiMocks.backfillSessionEvents
-    .mockResolvedValueOnce([envelope(3, "turn.started", "T1")])
-    .mockResolvedValue([]);
+  // 这台设备上没有缓存：SessionRuntime 先经历史接口取最新一页。
+  apiMocks.sessionEventsHistory
+    .mockResolvedValueOnce(historyPage([envelope(3, "turn.started", "T1")]))
+    .mockResolvedValue(historyPage());
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
   apiMocks.listApprovals.mockResolvedValue({ items: [] });
@@ -137,7 +136,7 @@ describe("SessionRuntime 计时锚点接线（PR4 验证 PR3 规则：只认 str
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />);
     await settle();
     // 回填拿到了 T1 的 turn.started（历史）：状态行说运行中，但没有时长。
-    expect(apiMocks.backfillSessionEvents).toHaveBeenCalled();
+    expect(apiMocks.sessionEventsHistory).toHaveBeenCalled();
     expect(q(node, "run-status-line")?.getAttribute("data-status")).toBe("running");
     expect(q(node, "run-status-elapsed")).toBeNull();
 

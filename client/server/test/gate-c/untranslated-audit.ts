@@ -200,21 +200,23 @@ export async function runtimeHumanTexts(page: Page): Promise<string[]> {
     const list = bodies[0] as { items?: { id?: unknown }[] } | null;
     for (const item of list?.items ?? []) {
       if (typeof item.id !== "string") continue;
-      let after = 0;
+      // 历史接口从新到旧分页：先最新一页，再拿页头的序号当 before 往前取。
+      let before: number | null = null;
       for (let round = 0; round < 40; round += 1) {
-        let chunk: unknown[];
+        let page: { events?: unknown[]; more?: unknown } | null;
         try {
           const response = await fetch(
-            `/api/v1/sessions/${encodeURIComponent(item.id)}/events/backfill?after=${String(after)}&until=${String(Number.MAX_SAFE_INTEGER)}&limit=500`,
+            `/api/v1/sessions/${encodeURIComponent(item.id)}/events/history?limit=1000${before === null ? "" : `&before=${String(before)}`}`,
           );
-          chunk = response.ok ? ((await response.json()) as unknown[]) : [];
+          page = response.ok ? ((await response.json()) as { events?: unknown[]; more?: unknown }) : null;
         } catch {
-          chunk = [];
+          page = null;
         }
+        const chunk = Array.isArray(page?.events) ? page.events : [];
         events.push(...chunk);
-        const last = chunk.at(-1) as { seq?: unknown } | undefined;
-        if (chunk.length < 500 || typeof last?.seq !== "number") break;
-        after = last.seq;
+        const first = chunk.at(0) as { seq?: unknown } | undefined;
+        if (page?.more !== true || typeof first?.seq !== "number") break;
+        before = first.seq;
       }
     }
     return { bodies, events };

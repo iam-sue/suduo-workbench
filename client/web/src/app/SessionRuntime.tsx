@@ -53,7 +53,6 @@ import {
 import { lastManualUserText, projectEvents, type ConversationProjection } from "../event-projection/reducer.js";
 import {
   loadEventCache,
-  loadEventCacheStart,
   saveEventCache,
 } from "../event-projection/cache.js";
 import { formatClock, messageOf } from "../ui/format.js";
@@ -62,6 +61,16 @@ import { afterLocaleRebuild, isLocaleRebuilding } from "../i18n/carry.js";
 import { currentLocale, withLocaleParam } from "../i18n/locale.js";
 import { messagesFor } from "../i18n/messages/index.js";
 import { useCarried, useCarrySource, useLossCheck, useT } from "../i18n/provider.js";
+import {
+  contiguousFromOf,
+  createSessionHistoryLoader,
+  mergeSessionEvents,
+  waitForScrollRest,
+  type HistoryHole,
+  type HistoryStatus,
+  type SessionHistoryLoader,
+  type StreamScrollActivity,
+} from "../session/history-loader.js";
 import { ChevronLeftIcon, ChevronRightIcon, FileIcon as FileLucideIcon, FolderIcon as FolderLucideIcon, LockIcon, PanelLeftOpenIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Group as PanelGroup, Panel, Separator as PanelSeparator, useDefaultLayout } from "react-resizable-panels";
@@ -200,7 +209,6 @@ const EVENT_TYPES = [
   ...BACKFILL_OMITTED_EVENT_TYPES,
 ] as const;
 
-const HISTORY_BACKFILL_PAGE_SIZE = 500;
 const RECOVERY_BANNER_FRESH_MS = 30_000;
 
 /** 回放边界：服务端回放结束切实时前发的传输控制帧；不入账本、不进缓存、不进 EVENT_TYPES。 */
@@ -224,6 +232,8 @@ interface SessionRuntimeCarry {
   approvals: ApprovalDto[];
   queue: QueueState;
   events: EventEnvelope<string, JsonValue>[];
+  /** 带过去的事件里还没取回来的历史缺口：重建后接着补，不重新取已经有的。 */
+  historyHoles: HistoryHole[];
   skillPath: string;
   timing: TimingState;
   stopping: StoppingState | null;
@@ -342,7 +352,14 @@ export function SessionRuntime(props: {
     });
   }, [props.sessionId]);
   const [events, setEvents] = useState<EventEnvelope<string, JsonValue>[]>(() => carried?.events ?? []);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  /** 更早的记录取到哪了：loading 时消息流顶部有一行提示，failed 时给「重试」。 */
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>("idle");
+  const historyLoaderRef = useRef<SessionHistoryLoader | null>(null);
+  // 还没取回来的缺口。和 events 在同一次更新里改：存缓存、带着状态重建时两者对得上
+  // （各读各的话，补齐页刚并进去的那一刻会拿到「缺口已缩小、事件还是旧的」）。
+  const [historyHoles, setHistoryHoles] = useState<readonly HistoryHole[]>([]);
+  // 消息流的滚动动静（ConversationStream 写）：人正往上翻着滑动时，更早的记录等滚动停下再补进去。
+  const scrollActivity = useRef<StreamScrollActivity>({ touching: false, lastTouchAt: 0, lastScrollAt: 0, atBottom: true });
   const [approvals, setApprovals] = useState<ApprovalDto[]>(carried?.approvals ?? []);
   const [skills, setSkills] = useState<SkillDto[]>([]);
   const [skillPath, setSkillPath] = useState(carried?.skillPath ?? "");
@@ -680,6 +697,7 @@ export function SessionRuntime(props: {
       approvals,
       queue: queueLatest.current,
       events,
+      historyHoles: [...historyHoles],
       skillPath,
       timing,
       // 停止请求还在路上（强制切换时）：它失败时解除「停止中」的那一步会落空，新的一份就一直显示「停止中」。
@@ -1289,21 +1307,70 @@ export function SessionRuntime(props: {
     setChanges([]);
     setEvents([]);
     // 语言切换重建：从重建前收到的事件接着来（本地缓存晚 300ms 才写，可能缺最后几条）。
-    const cached =
-      carriedSessionId.current === props.sessionId && carried !== undefined && carried.events.length > 0
-        ? carried.events
-        : loadEventCache(props.sessionId);
-    const cachedStart = cached.at(0)?.seq ?? loadEventCacheStart(props.sessionId) ?? 0;
+    const fromCarry = carriedSessionId.current === props.sessionId && carried !== undefined && carried.events.length > 0;
+    const cached = fromCarry ? carried.events : loadEventCache(props.sessionId);
+    // 缓存存的是最新的一段连续窗口：它第一条之前的记录还没取（session/history-loader.ts）。
+    const firstCached = cached.at(0);
+    const knownHoles: HistoryHole[] = fromCarry
+      ? carried.historyHoles
+      : firstCached === undefined
+        ? []
+        : [{ after: 0, before: firstCached.seq }];
     setEvents(cached);
-    setHistoryLoading(cachedStart > 1);
+    setHistoryHoles(knownHoles);
+    setHistoryStatus("loading");
     void refreshApprovals(props.sessionId, setApprovals).catch(() => undefined);
     void refreshChanges(props.sessionId, setChanges, setChangeStats).catch(
       () => undefined,
     );
 
-    let streamHandle: VisibleEventSourceHandle | null = null;
     let cancelled = false;
-    let lastSeq = cached.at(-1)?.seq ?? 0;
+    /** 实时与追平取到的事件共用的后续动作（历史补齐的不走这里）。 */
+    const noteRecovery = (event: EventEnvelope<string, JsonValue>) => {
+      if (
+        event.type === "runtime.recovery-required" &&
+        Date.now() - event.ts < RECOVERY_BANNER_FRESH_MS
+      ) {
+        setPersistentError(messagesFor(currentLocale()).conversation.runtime.recovered);
+      }
+    };
+    // 会话自动改了名（需求「会话自动命名」）：以会话接口为准重取（取到旧的改名事件也不会盖掉之后人改的名），会话头与列表跟着变。
+    const refreshTitle = () => {
+      void api
+        .getSession(props.sessionId)
+        .then((fresh) => {
+          if (cancelled) return;
+          setSession(fresh);
+          onSessionChangedRef.current?.(fresh);
+        })
+        .catch(() => undefined);
+    };
+    // 追平取到的那一页里有没有审批 / 改动相关的事件：有的话建连时各刷新一次（见 onConnect）。
+    const caughtUp = { approvals: false, changes: false };
+    const loader = createSessionHistoryLoader({
+      fetchPage: (input, signal) => api.sessionEventsHistory(props.sessionId, input, { signal }),
+      apply: (incoming, kind, holes) => {
+        setEvents((current) => mergeSessionEvents(current, incoming));
+        setHistoryHoles(holes);
+        if (kind === "latest") {
+          // 追平取到的是打开之前、或离开期间发生的事：它们不经实时入口（accept），这里补上同样的后续动作。
+          for (const event of incoming) {
+            noteRecovery(event);
+            if (touchesApprovals(event.type)) caughtUp.approvals = true;
+            if (touchesChanges(event.type)) caughtUp.changes = true;
+          }
+          if (incoming.some((event) => event.type === "session.title-updated")) refreshTitle();
+        }
+      },
+      onStatus: (status) => {
+        if (!cancelled) setHistoryStatus(status);
+      },
+      whenIdle: () => waitForScrollRest(() => scrollActivity.current),
+      lastSeq: cached.at(-1)?.seq ?? 0,
+      holes: knownHoles,
+    });
+    historyLoaderRef.current = loader;
+
     const accept = (raw: Event) => {
       let event: EventEnvelope<string, JsonValue>;
       try {
@@ -1313,104 +1380,68 @@ export function SessionRuntime(props: {
       } catch {
         return;
       }
-      if (event.seq > lastSeq) {
-        lastSeq = event.seq;
-      }
+      loader.noteLive(event.seq);
       setEvents((current) => mergeSessionEvents(current, [event]));
       // 只有经这条实时入口、且已过回放边界收到的 turn.started 才建本地计时锚点。
       setTiming((current) => onLiveEvent(current, event, Date.now()));
-      // 委派与评审子会话的审批也列在这里（多 Agent 协作 S8/S9），它们的变化经 delegation.updated / review.updated 告知。
-      if (event.type.startsWith("approval.") || event.type === "delegation.updated" || event.type === "review.updated") {
+      if (touchesApprovals(event.type)) {
         void refreshApprovals(props.sessionId, setApprovals);
       }
-      if (
-        event.type === "runtime.recovery-required" &&
-        Date.now() - event.ts < RECOVERY_BANNER_FRESH_MS
-      ) {
-        setPersistentError(messagesFor(currentLocale()).conversation.runtime.recovered);
-      }
-      if (
-        event.type === "file.patch-updated" ||
-        event.type === "workspace.changed"
-      ) {
+      if (touchesChanges(event.type)) {
         void refreshChanges(props.sessionId, setChanges, setChangeStats);
       }
-      // 会话自动改了名（需求「会话自动命名」）：以会话接口为准重取（回放到旧的改名事件也不会盖掉之后人改的名），会话头与列表跟着变。
-      if (event.type === "session.title-updated") {
-        void api
-          .getSession(props.sessionId)
-          .then((fresh) => {
-            if (cancelled) return;
-            setSession(fresh);
-            onSessionChangedRef.current?.(fresh);
-          })
-          .catch(() => undefined);
-      }
+      noteRecovery(event);
+      if (event.type === "session.title-updated") refreshTitle();
     };
 
-    const openStream = async () => {
-      const cachedTail = cached.at(-1)?.seq ?? 0;
-      lastSeq = cachedTail;
-      if (cachedStart > 1) {
-        setHistoryLoading(true);
+    const streamHandle: VisibleEventSourceHandle = openVisibleEventSource({
+      url: () =>
+        withLocaleParam(
+          `/api/v1/sessions/${encodeURIComponent(props.sessionId)}/events?after=${String(loader.lastSeq())}`,
+        ),
+      // 先最新，后更早：每次建连（首次打开、从后台回来）先经历史接口一次取回手里最后一条之后的内容，
+      // 再从账本当时的最后一条接实时；更早的记录接上实时之后在后台从新到旧补。
+      beforeConnect: async () => {
         try {
-          const until = cachedStart - 1;
-          let after = 0;
-          while (!cancelled && after < until) {
-            const page = await api.backfillSessionEvents(props.sessionId, {
-              after,
-              until,
-              limit: HISTORY_BACKFILL_PAGE_SIZE,
-            });
-            if (cancelled || page.length === 0) {
-              break;
-            }
-            setEvents((current) => mergeSessionEvents(current, page));
-            after = page.at(-1)?.seq ?? until;
-          }
+          await loader.catchUp();
         } catch {
-          lastSeq = 0;
-        } finally {
-          if (!cancelled) {
-            setHistoryLoading(false);
-          }
+          // 历史接口取不到：退回 SSE 从手里最后一条之后逐条重放，会话照样能用。
         }
-      }
-      if (cancelled) {
-        return;
-      }
-      streamHandle = openVisibleEventSource({
-        url: () =>
-          withLocaleParam(
-            `/api/v1/sessions/${encodeURIComponent(props.sessionId)}/events?after=${String(lastSeq)}`,
-          ),
-        onConnect: (next, { reconnected }) => {
-          for (const type of EVENT_TYPES) {
-            next.addEventListener(type, accept);
-          }
-          // 回放边界控制帧：不合并进事件、不进缓存；之后实时到达的 turn.started 才计时。
-          next.addEventListener(STREAM_LIVE_CONTROL, () => setTiming(onStreamLive));
-          // 连接出错后浏览器会自动重连并从头回放：边界作废，等下一个 stream.live。
-          next.onerror = () => {
-            setTiming(onStreamReset);
-            // EventSource 拿不到状态码：问一次是不是本机口令失效了（ADR-0026）。
-            void probeLocalAuth();
-          };
-          if (reconnected) {
-            // 后台断开期间审批状态或工作区改动可能变化：除按 after=lastSeq 回放事件外，顺带刷新审批与改动。
-            void refreshApprovals(props.sessionId, setApprovals).catch(() => undefined);
-            void refreshChanges(props.sessionId, setChanges, setChangeStats).catch(() => undefined);
-          }
-        },
-        onDisconnect: () => {
+        if (!cancelled) loader.fill();
+      },
+      onConnect: (next, { reconnected }) => {
+        for (const type of EVENT_TYPES) {
+          next.addEventListener(type, accept);
+        }
+        // 回放边界控制帧：不合并进事件、不进缓存；之后实时到达的 turn.started 才计时。
+        next.addEventListener(STREAM_LIVE_CONTROL, () => setTiming(onStreamLive));
+        // 连接出错后浏览器会自动重连并从断开处回放：边界作废，等下一个 stream.live。
+        next.onerror = () => {
           setTiming(onStreamReset);
-        },
-      });
-    };
-    void openStream();
+          // EventSource 拿不到状态码：问一次是不是本机口令失效了（ADR-0026）。
+          void probeLocalAuth();
+        };
+        // 后台断开期间审批状态或工作区改动可能变化：事件已经追平，顺带刷新审批与改动。
+        // 首次建连也可能要刷：打开时那次刷新发出之后、追平那一页取回之前进来的审批 / 改动事件，
+        // 随历史页到达、不会再经实时入口触发——不刷的话那张审批卡要等到下一条相关事件才出现。
+        if (reconnected || caughtUp.approvals) {
+          void refreshApprovals(props.sessionId, setApprovals).catch(() => undefined);
+        }
+        if (reconnected || caughtUp.changes) {
+          void refreshChanges(props.sessionId, setChanges, setChangeStats).catch(() => undefined);
+        }
+        caughtUp.approvals = false;
+        caughtUp.changes = false;
+      },
+      onDisconnect: () => {
+        setTiming(onStreamReset);
+      },
+    });
     return () => {
       cancelled = true;
-      streamHandle?.close();
+      loader.dispose();
+      if (historyLoaderRef.current === loader) historyLoaderRef.current = null;
+      streamHandle.close();
     };
   }, [props.sessionId]);
 
@@ -1419,11 +1450,16 @@ export function SessionRuntime(props: {
       return;
     }
     const timer = window.setTimeout(
-      () => saveEventCache(props.sessionId, events),
+      // 只存连续窗口：还没补上的缺口另一侧的事件不进缓存，下次打开据缓存第一条知道哪里还没取。
+      () => saveEventCache(props.sessionId, events, contiguousFromOf(historyHoles)),
       300,
     );
     return () => window.clearTimeout(timer);
-  }, [events, props.sessionId]);
+  }, [events, historyHoles, props.sessionId]);
+
+  const retryHistory = useCallback(() => {
+    historyLoaderRef.current?.fill();
+  }, []);
 
   const toggleDirectory = async (path: string) => {
     const next = new Set(expanded);
@@ -1995,7 +2031,10 @@ export function SessionRuntime(props: {
               scrollCarryKey={`conversation-scroll:session:${props.sessionId}`}
               timeline={streamTimeline}
               rounds={sessionRounds}
-              historyLoading={historyLoading}
+              historyLoading={historyStatus === "loading"}
+              historyFailed={historyStatus === "failed"}
+              onRetryHistory={retryHistory}
+              scrollActivity={scrollActivity}
               now={now}
               leadAgentName={leadAgentName}
               delegatedFromAgent={delegatedFromAgent}
@@ -2548,6 +2587,15 @@ function RuntimeFileTree(props: {
   );
 }
 
+/** 委派与评审子会话的审批也列在审批坞里（多 Agent 协作 S8/S9），它们的变化经 delegation.updated / review.updated 告知。 */
+function touchesApprovals(type: string): boolean {
+  return type.startsWith("approval.") || type === "delegation.updated" || type === "review.updated";
+}
+
+function touchesChanges(type: string): boolean {
+  return type === "file.patch-updated" || type === "workspace.changed";
+}
+
 async function refreshApprovals(
   sessionId: string,
   setter: (items: ApprovalDto[]) => void,
@@ -2563,17 +2611,6 @@ async function refreshChanges(
   const response = await api.listChanges(sessionId);
   setter(response.items);
   setStats({ additions: response.additions, deletions: response.deletions });
-}
-
-function mergeSessionEvents(
-  current: EventEnvelope<string, JsonValue>[],
-  incoming: readonly EventEnvelope<string, JsonValue>[],
-): EventEnvelope<string, JsonValue>[] {
-  const bySeq = new Map(current.map((event) => [event.seq, event]));
-  for (const event of incoming) {
-    bySeq.set(event.seq, event);
-  }
-  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
 /** 站内跳转：会话画布不依赖路由上下文（测试与内嵌场景），用 history + popstate 通知路由。 */

@@ -23,6 +23,12 @@ export interface VisibleEventSourceOptions {
     source: EventSource,
     context: VisibleEventSourceConnectContext,
   ) => void | (() => void);
+  /**
+   * 每次建立连接之前先做的事（如会话事件流先经历史接口追平，再按最新序号接实时）。
+   * 等它结束（不论成败）才建 EventSource 并取地址；期间被关闭、转入后台或再次重连，这一次就作废。
+   * 浏览器自己的断线重连不经过这里。
+   */
+  beforeConnect?: (context: { reconnected: boolean }) => Promise<void> | void;
   /** 页面隐藏超过阈值、底层连接被主动断开时触发。 */
   onDisconnect?: () => void;
   /** 隐藏多久后断开，默认 10 秒。 */
@@ -59,6 +65,8 @@ export function openVisibleEventSource(
   let hasConnectedOnce = false;
   let paused = false;
   let closed = false;
+  /** 每次发起或断开连接都加一：beforeConnect 等回来时据此判断自己是不是已经作废。 */
+  let attempt = 0;
 
   const clearHideTimer = () => {
     if (hideTimer !== null) {
@@ -68,6 +76,7 @@ export function openVisibleEventSource(
   };
 
   const disconnectCurrent = () => {
+    attempt += 1;
     const prevTeardown = teardown;
     teardown = null;
     const prevSource = source;
@@ -76,11 +85,10 @@ export function openVisibleEventSource(
     prevSource?.close();
   };
 
-  const connect = (reconnected: boolean) => {
-    if (closed || paused || typeof EventSource === "undefined") {
+  const open = (reconnected: boolean) => {
+    if (typeof EventSource === "undefined") {
       return;
     }
-    disconnectCurrent();
     const resolvedUrl =
       typeof options.url === "function" ? options.url() : options.url;
     const next = new EventSource(resolvedUrl);
@@ -96,6 +104,25 @@ export function openVisibleEventSource(
       return;
     }
     teardown = cleanup ?? null;
+  };
+
+  const connect = (reconnected: boolean) => {
+    if (closed || paused) {
+      return;
+    }
+    disconnectCurrent();
+    const before = options.beforeConnect?.({ reconnected });
+    if (before === undefined) {
+      open(reconnected);
+      return;
+    }
+    const mine = attempt;
+    const proceed = () => {
+      if (!closed && !paused && mine === attempt) {
+        open(reconnected);
+      }
+    };
+    void Promise.resolve(before).then(proceed, proceed);
   };
 
   const onVisibilityChange = () => {

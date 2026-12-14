@@ -77,10 +77,11 @@ export type KnownEventType =
   | "thread.subagent-attached";
 
 /**
- * 历史回填（`/events/backfill`）不返回的过程性事件。它们照常入账，SSE 实时与断线重放
- * 仍逐条交付；但回放历史时最终状态由对应条目的 `item.completed` 完整内容重建
+ * 历史接口（`/events/history`）默认不返回的过程性事件。它们照常入账，SSE 实时照常逐条交付；
+ * 但取历史时最终状态由对应条目的 `item.completed` 完整内容重建
  * （agentMessage.text、commandExecution 输出、reasoning.summary、plan.text、mcpToolCall 结果），
- * 逐字增量只会把历史页撑满。
+ * 逐字增量只会把历史页撑满。例外：所属条目还没有 `item.completed`（正在输出，或回合被中断时没写完）
+ * 的增量照常返回——那时它们是内容的唯一来源。
  */
 export const BACKFILL_OMITTED_EVENT_TYPES = [
   "message.delta",
@@ -93,13 +94,37 @@ export const BACKFILL_OMITTED_EVENT_TYPES = [
 ] as const satisfies readonly KnownEventType[];
 
 /**
- * 只关心最新值的快照事件：每条都是完整快照，回填时只返回请求区间内的最后一条，
- * 历史回放仍能重建出最终值。
+ * 只关心最新值的快照事件：每条都是完整快照，历史接口只返回请求区间内的最后一条，
+ * 仍能重建出最终值。
  */
 export const BACKFILL_LATEST_ONLY_EVENT_TYPES = [
   "usage.updated",
   "background.tasks-updated",
 ] as const satisfies readonly KnownEventType[];
+
+/**
+ * 界面只看「最后一条」的状态事件（上下文用量、后台任务、线程当前设置）。取最新一页历史时，
+ * 它们的最后一条若比这一页更早，放在 `SessionEventsHistoryPage.sticky` 里一并返回，
+ * 第一屏的状态不必等更早的历史补齐。
+ */
+export const HISTORY_STICKY_EVENT_TYPES = [
+  ...BACKFILL_LATEST_ONLY_EVENT_TYPES,
+  "thread.settings-updated",
+] as const satisfies readonly KnownEventType[];
+
+/**
+ * `GET /api/v1/sessions/:sessionId/events/history` 的一页：请求区间里**最新**的一页，按序号升序。
+ * 打开会话先取最新一页接上实时，更早的由前端从新到旧一页页补。
+ */
+export interface SessionEventsHistoryPage {
+  events: EventEnvelope<string, JsonValue>[];
+  /** 查询时账本最后一条的序号；不给 before 时前端从这里接 SSE。 */
+  through: number;
+  /** 区间里这一页之前还有没有事件：true 时（after，events[0].seq）还没取。 */
+  more: boolean;
+  /** 只在不给 before 时有：比这一页更早的 `HISTORY_STICKY_EVENT_TYPES` 最后一条。 */
+  sticky?: EventEnvelope<string, JsonValue>[];
+}
 
 export type BackgroundTaskKind = "agent" | "command" | "other";
 

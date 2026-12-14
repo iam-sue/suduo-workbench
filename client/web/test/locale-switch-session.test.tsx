@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, StrictMode, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { historyPage } from "./fixtures/history-page.js";
 import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contracts";
 
 /**
@@ -13,7 +14,7 @@ import type { EventEnvelope, JsonValue, SessionDto } from "@suduo/client-contrac
  */
 
 const apiMocks = vi.hoisted(() => ({
-  backfillSessionEvents: vi.fn(),
+  sessionEventsHistory: vi.fn(),
   getSession: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
@@ -32,7 +33,6 @@ const apiMocks = vi.hoisted(() => ({
 
 const cacheMocks = vi.hoisted(() => ({
   loadEventCache: vi.fn(),
-  loadEventCacheStart: vi.fn(),
   saveEventCache: vi.fn(),
 }));
 
@@ -176,10 +176,9 @@ function liveStream(): MockEventSource {
 beforeEach(() => {
   MockEventSource.instances = [];
   cacheMocks.loadEventCache.mockReturnValue([]);
-  cacheMocks.loadEventCacheStart.mockReturnValue(5);
-  // 回填：T1 在 seq 3 开始（缓存从 seq 5 起被截断，回填 1..4）。
-  apiMocks.backfillSessionEvents.mockImplementation(async (_sessionId: string, range: { after: number; until: number }) =>
-    range.after < 3 && range.until >= 3 ? [envelope(3, "turn.started", "T1")] : [],
+  // 账本里已有：T1 在 seq 3 开始（这台设备上没有缓存，由历史接口取回）。
+  apiMocks.sessionEventsHistory.mockImplementation(async (_sessionId: string, range: { after: number; before?: number }) =>
+    historyPage(range.after < 3 && (range.before === undefined || range.before > 3) ? [envelope(3, "turn.started", "T1")] : []),
   );
   apiMocks.getSession.mockResolvedValue(session());
   apiMocks.getSettings.mockResolvedValue({ approvalModeLocked: false });
@@ -219,7 +218,8 @@ describe("会话页：切换语言后输入与排队的消息都还在", () => {
     const node = await render(<SessionRuntime projectId="p1" sessionId="s1" />, { strict });
     await settle();
     const first = liveStream();
-    expect(first.url).toBe("/api/v1/sessions/s1/events?after=0&locale=zh-CN");
+    // 已有的记录经历史接口取回（到 seq 3），实时从那之后接，不再从头逐条重放。
+    expect(first.url).toBe("/api/v1/sessions/s1/events?after=3&locale=zh-CN");
     expect(MockEventSource.instances.some((instance) => instance.url === "/api/v1/projects/p1/files/watch?locale=zh-CN")).toBe(true);
     await act(async () => first.emit("stream.live", {}));
 
@@ -356,7 +356,7 @@ describe("会话页：切换语言后输入与排队的消息都还在", () => {
   describe("兜底：快照里的队列拿不准时停下等人，不重发", () => {
     const waiting = { items: [{ id: "q2", text: "第三件事", attachmentIds: [] }], status: "waiting" as const, pausedReason: null, seenSeq: 3 };
     const carry = (queue: Record<string, unknown>, events: EventEnvelope<string, JsonValue>[]) => ({
-      session: session(), approvals: [], queue, events, skillPath: "", drawer: null, stopping: null,
+      session: session(), approvals: [], queue, events, historyHoles: [], skillPath: "", drawer: null, stopping: null,
       timing: { liveBoundary: false, anchors: new Map() },
     });
     async function renderWith(snapshot: unknown): Promise<HTMLDivElement> {
