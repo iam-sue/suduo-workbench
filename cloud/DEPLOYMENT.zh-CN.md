@@ -192,7 +192,7 @@ sudo SUDUO_LOCALE=zh-CN ./scripts/suduo-cloud.sh backup
 
 ```bash
 git fetch --tags
-git checkout v0.19.0           # 要升级到的版本
+git checkout v0.20.0           # 要升级到的版本
 sudo ./scripts/suduo-cloud.sh upgrade
 ```
 
