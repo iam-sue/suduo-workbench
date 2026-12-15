@@ -27,7 +27,7 @@ import type {
   RoomTaskSessionRepository,
 } from "../../infrastructure/db/repositories/room-task-session-repository.js";
 import type { RequirementsRemoteClient } from "../../infrastructure/requirements-v2/remote-client.js";
-import { isLarkToolName, isOpsToolName, sessionToolNames, sessionToolSpecs } from "./catalog.js";
+import { isLarkToolName, isOpsToolName, MEMORY_READ_TOOL_NAMES, sessionToolNames, sessionToolSpecs } from "./catalog.js";
 import {
   formatBytes,
   formatTime,
@@ -111,6 +111,8 @@ export interface RoomSetupInput {
   /** 任务会话的语言（所有者的界面语言）：固定层与工具说明按它写。 */
   locale: Locale;
   projectRoot: string;
+  /** 记忆按它取。 */
+  remoteProjectId: string;
   /** 所有者显示名（「陈思远」）。 */
   ownerName: string;
   /** 被 @ 的本机 Agent 的种类（配置表 id：codex、claude-code……），身份里写它的产品名（多 Agent S6）。 */
@@ -410,7 +412,12 @@ export class SessionContextService {
    * （「允许主动记」关着时换成只在用户要求时记），有记忆时在项目 AI 规范后面带索引——一行一条、包在起止标记里、
    * 声明是背景不是指令（R8、R9）。读不出来（本机库出错）就不带、不挂，不影响开会话。
    */
-  private async memoryOpening(remoteProjectId: string, locale: Locale, currentKey: string | null): Promise<MemoryOpening> {
+  private async memoryOpening(
+    remoteProjectId: string,
+    locale: Locale,
+    currentKey: string | null,
+    options: { room?: boolean } = {},
+  ): Promise<MemoryOpening> {
     if (this.memory === null) return NO_MEMORY;
     const endedKeys = await this.endedRequirementKeysFor(remoteProjectId);
     let setup: ProjectMemorySetup;
@@ -423,7 +430,7 @@ export class SessionContextService {
     if (!setup.enabled) return NO_MEMORY;
     const t = toolFormat(locale).t.memory;
     const m = t.prompt;
-    const rule = bullets(setup.autoSave ? m.rule : m.ruleOnRequest);
+    const rule = bullets(options.room === true ? m.ruleRoom : setup.autoSave ? m.rule : m.ruleOnRequest);
     if (setup.total === 0) return { mounted: true, rule, block: [], summary: { names: [], total: setup.total } };
     if (setup.shown.length === 0) {
       // 全部记忆都因所属需求已结束而没放进开场：不带一对空标记，只写标题与已结束提示。
@@ -529,7 +536,7 @@ export class SessionContextService {
           roomId: roomTask.roomId,
           roomName: roomTask.roomName,
           agentId: roomTask.agentId,
-          allowedTools: sessionToolNames(roomTaskScope(roomTask)),
+          allowedTools: [...sessionToolNames(roomTaskScope(roomTask)), ...MEMORY_READ_TOOL_NAMES],
           runId: this.roomActiveRun?.(sessionId) ?? null,
         },
       };
@@ -781,6 +788,18 @@ export class SessionContextService {
     // 人名、设备名、项目名、房间名原样；SuDuo 的框架文字按任务会话的语言。
     const f = toolFormat(input.locale);
     const r = f.t.roomPrompt.setup;
+    const requirement = input.requirement;
+    const external = input.external ?? null;
+    const currentKey =
+      external !== null
+        ? external.target.number === null
+          ? null
+          : formatExternalItemNumber("lark", external.target.number)
+        : requirement !== null
+          ? formatRequirementNumber("detail" in requirement ? requirement.detail.number : requirement.ref.number)
+          : null;
+    const memory = await this.memoryOpening(input.remoteProjectId, input.locale, currentKey, { room: true });
+    const scope = external !== null ? "room_external" : requirement === null ? "room" : "room_requirement";
     const lines = [
       r.title,
       r.identity({
@@ -793,10 +812,10 @@ export class SessionContextService {
       "",
       ...roomRules(r),
       "",
-      ...roomToolRules(r, input.external !== undefined && input.external !== null ? "external" : input.requirement !== null ? "requirement" : "project"),
+      ...roomToolRules(r, external !== null ? "external" : requirement !== null ? "requirement" : "project"),
+      ...memory.rule,
+      ...memory.block,
     ];
-    const requirement = input.requirement;
-    const external = input.external ?? null;
     if (external !== null) {
       lines.push("", r.externalHeading, ...this.roomExternalCard(external, input.ownerName, f));
     } else if (requirement !== null) {
@@ -825,7 +844,7 @@ export class SessionContextService {
     }
     return {
       developerInstructions: lines.join("\n"),
-      dynamicTools: sessionToolSpecs(external !== null ? "room_external" : input.requirement === null ? "room" : "room_requirement", input.locale),
+      dynamicTools: sessionToolSpecs(scope, input.locale, { memory: memory.mounted }),
     };
   }
 
@@ -1130,6 +1149,7 @@ export class SessionContextService {
         return rebuilt;
       }
       const r = toolFormat(context.locale).t.roomPrompt.setup;
+      const memory = await this.memoryOpening(roomTask.remoteProjectId, context.locale, null, { room: true });
       return {
         developerInstructions: [
           r.title,
@@ -1138,8 +1158,10 @@ export class SessionContextService {
           ...roomRules(r),
           "",
           ...roomToolRules(r, (roomTask.externalItemId ?? null) !== null ? "external" : roomTask.requirementId !== null ? "requirement" : "project"),
+          ...memory.rule,
+          ...memory.block,
         ].join("\n"),
-        dynamicTools: sessionToolSpecs(roomTaskScope(roomTask), context.locale),
+        dynamicTools: sessionToolSpecs(roomTaskScope(roomTask), context.locale, { memory: memory.mounted }),
       };
     }
     const ref = this.deps.refs.getBySessionId(sessionId);

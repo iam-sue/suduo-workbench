@@ -20,6 +20,8 @@ export const memory = {
       "Memories saved here can be read by the other agents too, so project facts don't need a second copy in your own built-in memory. If you have a built-in memory, keep using it as usual: put there what is only about how you yourself work, or what you also need outside SuDuo; when an entry there goes stale, update or delete it your own way; when it disagrees with what is recorded here, check which side is newer and tell the user.",
     ruleReadOnly:
       "Project memory: this session can only read it (suduo_memory_list, suduo_memory_read), not save or delete. If something is worth remembering, put it in your conclusion and let the session that started you save it.",
+    ruleRoom:
+      "Project memory: project background saved on the owner's computer. In this task you can only read it (suduo_memory_list to list, suduo_memory_read to read), not save or delete. Use it when answering; what you read out is visible to everyone in the room, just like your answer, so quote only what is relevant to the question.",
     heading: (total: number) => `## Project memory (on this computer only, ${plural("en", total, { one: "1 memory", other: `${String(total)} memories` })})`,
     intro:
       "The <project-memory> section below holds background that earlier sessions or the user saved, one per line (name · type — description; ones with a requirement number only concern that requirement). It may be out of date: before relying on one, read it in full with suduo_memory_read, " +

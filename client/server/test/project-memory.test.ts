@@ -21,6 +21,7 @@ import { adjustThreadSetup } from "../src/application/requirements-v2-service.js
 import {
   delegateChildDropsTool,
   mcpToolSpecsFor,
+  MEMORY_READ_TOOL_NAMES,
   reviewerDropsTool,
   sessionToolNames,
   sessionToolSpecs,
@@ -38,6 +39,7 @@ import { ProjectKnowledgeSettingsRepository } from "../src/infrastructure/db/rep
 import { ProjectRepository } from "../src/infrastructure/db/repositories/project-repository.js";
 import { ProjectSessionRefRepository } from "../src/infrastructure/db/repositories/project-session-ref-repository.js";
 import { RequirementSessionRefRepository } from "../src/infrastructure/db/repositories/requirement-session-ref-repository.js";
+import { RoomTaskSessionRepository } from "../src/infrastructure/db/repositories/room-task-session-repository.js";
 import { SessionRepository } from "../src/infrastructure/db/repositories/session-repository.js";
 import { FakeRequirementsRemote } from "./helpers/fake-requirements-remote.js";
 import { createMinimalHttpContext } from "./helpers/minimal-http-context.js";
@@ -695,7 +697,8 @@ describe("会话里的记忆工具", () => {
 });
 
 describe("工具清单", () => {
-  it("开着时三种会话加四个记忆工具，房间不加；都按只读类直接执行", () => {
+  it("开着时三种会话加四个记忆工具，三种房间只加读的两个；都按只读类直接执行", () => {
+    expect(MEMORY_READ_TOOL_NAMES).toEqual(["suduo_memory_list", "suduo_memory_read"]);
     for (const scope of ["requirement", "project", "external"] as const) {
       const without = sessionToolSpecs(scope, "zh-CN").map((tool) => tool.name);
       const withMemory = sessionToolSpecs(scope, "zh-CN", { memory: true }).map((tool) => tool.name);
@@ -704,7 +707,13 @@ describe("工具清单", () => {
       expect(sessionToolNames(scope).filter((name) => name.startsWith("suduo_memory_"))).toEqual([]);
     }
     for (const scope of ["room", "room_requirement", "room_external"] as const) {
-      expect(sessionToolSpecs(scope, "zh-CN", { memory: true }).some((tool) => tool.name.startsWith("suduo_memory_"))).toBe(false);
+      const without = sessionToolSpecs(scope, "zh-CN").map((tool) => tool.name);
+      const withMemory = sessionToolSpecs(scope, "zh-CN", { memory: true }).map((tool) => tool.name);
+      expect(without.filter((name) => name.startsWith("suduo_memory_"))).toEqual([]);
+      expect(withMemory).toEqual([...without, "suduo_memory_list", "suduo_memory_read"]);
+      expect(withMemory).not.toContain("suduo_memory_save");
+      expect(withMemory).not.toContain("suduo_memory_delete");
+      expect(sessionToolNames(scope).filter((name) => name.startsWith("suduo_memory_"))).toEqual([]);
     }
     for (const name of SUDUO_MEMORY_TOOL_NAMES) expect(suDuoToolRisk(name)).toBe("read");
     const save = sessionToolSpecs("project", "en", { memory: true }).find((tool) => tool.name === "suduo_memory_save");
@@ -730,14 +739,16 @@ describe("开场带记忆", () => {
   function contextSetup() {
     const base = setup();
     const remote = new FakeRequirementsRemote();
+    const roomTasks = new RoomTaskSessionRepository(base.database);
     const context = new SessionContextService({
       sessions: base.sessions,
       projects: base.projects,
       projectRefs: new ProjectSessionRefRepository(base.database),
       refs: new RequirementSessionRefRepository(base.database),
+      roomTasks,
       remote,
     });
-    return { ...base, remote, context };
+    return { ...base, remote, roomTasks, context };
   }
 
   it("没接记忆时不带、不挂（旧装配）", async () => {
@@ -1003,6 +1014,172 @@ describe("开场带记忆", () => {
       // 没去掉写工具的调整不动规则。
       expect(adjustThreadSetup(base, { role: "ROLE" }).developerInstructions).toContain(m.rule);
     }
+  });
+
+  it("讨论里的任务（roomSetup）：使用记忆开着带 ruleRoom 与索引，只挂两个读工具，不返回 opening；开关关着与未接记忆逐字一致（M10–M11）", async () => {
+    const { context, service, root } = contextSetup();
+    const baseInput = {
+      locale: "zh-CN" as const,
+      projectRoot: root,
+      remoteProjectId: PROJECT,
+      ownerName: "陈思远",
+      agentKind: "codex",
+      deviceName: "MacBook",
+      projectName: "商家端",
+      roomName: "订单中心 讨论",
+      requirement: null,
+    };
+    const withoutMemoryService = await context.roomSetup(baseInput);
+    expect(withoutMemoryService.developerInstructions).not.toContain("项目记忆");
+    expect(withoutMemoryService.dynamicTools.some((tool) => tool.name.startsWith("suduo_memory_"))).toBe(false);
+    expect(withoutMemoryService.opening).toBeUndefined();
+
+    context.setMemory(service);
+    service.create(PROJECT, input("本机跑测试先设 TMPDIR"));
+    service.saveSettings(PROJECT, { enabled: true, autoSave: false });
+
+    const zh = messagesFor("zh-CN").memory.prompt;
+    const enabled = await context.roomSetup(baseInput);
+    expect(enabled.developerInstructions).toContain("- " + zh.ruleRoom);
+    expect(enabled.developerInstructions).toContain("## 项目记忆（只在这台电脑上，共 1 条）");
+    expect(enabled.developerInstructions).toContain("<项目记忆>");
+    expect(enabled.developerInstructions).toContain("- 本机跑测试先设 TMPDIR · 做法 — 附件测试要真实路径");
+    expect(enabled.developerInstructions).not.toContain("suduo_memory_save");
+    expect(enabled.developerInstructions).not.toContain(zh.rule);
+    expect(enabled.developerInstructions).not.toContain(zh.ruleOnRequest);
+    expect(enabled.opening).toBeUndefined();
+    const toolNames = enabled.dynamicTools.map((tool) => tool.name);
+    expect(toolNames).toContain("suduo_memory_list");
+    expect(toolNames).toContain("suduo_memory_read");
+    expect(toolNames).not.toContain("suduo_memory_save");
+    expect(toolNames).not.toContain("suduo_memory_delete");
+
+    // 英文会话同样带英文 ruleRoom 与索引。
+    const en = messagesFor("en").memory.prompt;
+    const enabledEn = await context.roomSetup({ ...baseInput, locale: "en" });
+    expect(enabledEn.developerInstructions).toContain("- " + en.ruleRoom);
+    expect(enabledEn.developerInstructions).toContain("<project-memory>");
+    expect(enabledEn.developerInstructions).not.toContain("suduo_memory_save");
+
+    // 开关关着：不带记忆、不挂工具，开场文字和未接记忆服务逐字一致（不多出空行）。
+    service.saveSettings(PROJECT, { enabled: false });
+    const disabled = await context.roomSetup(baseInput);
+    expect(disabled.developerInstructions).toBe(withoutMemoryService.developerInstructions);
+    expect(disabled.developerInstructions).not.toContain("项目记忆");
+    expect(disabled.dynamicTools).toEqual(withoutMemoryService.dynamicTools);
+  });
+
+  it("讨论里的任务（roomSetup）：需求房间与外部讨论按各自编号排最前且规则索引在卡片前；项目默认房间无当前需求", async () => {
+    const { context, service, root, memories } = contextSetup();
+    context.setMemory(service);
+    const { requirementFixture } = await import("./helpers/fake-requirements-remote.js");
+    const requirement = { ...requirementFixture(), number: 12 };
+    memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input("REQ12-记忆")), requirementKey: "REQ-12" }, { kind: "user" }, 1);
+    memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input("LK7-记忆")), requirementKey: "LK-7" }, { kind: "user" }, 2);
+    memories.upsertByName(PROJECT, normalizeMemoryInput(input("通用做法")), { kind: "user" }, 3);
+    memories.upsertByName(PROJECT, { ...normalizeMemoryInput(input("别的需求")), requirementKey: "LK-99" }, { kind: "user" }, 4);
+
+    const memoryLines = (instructions: string) => instructions.split("\n").filter((line) => line.startsWith("- ") && line.includes(" — 附件测试要真实路径"));
+    const common = {
+      locale: "zh-CN" as const,
+      projectRoot: root,
+      remoteProjectId: PROJECT,
+      ownerName: "陈思远",
+      agentKind: "codex",
+      deviceName: "MacBook",
+      projectName: "商家端",
+      roomName: "讨论",
+    };
+    const zh = messagesFor("zh-CN").memory.prompt;
+
+    // 需求房间（拿到详情）：REQ-12 排第一，规则与索引在需求卡之前。
+    const reqDetail = await context.roomSetup({ ...common, requirement: { detail: requirement } });
+    expect(memoryLines(reqDetail.developerInstructions)[0]).toContain("- REQ12-记忆 · 做法 · REQ-12");
+    const reqOrder = [
+      reqDetail.developerInstructions.indexOf("- " + zh.ruleRoom),
+      reqDetail.developerInstructions.indexOf("## 项目记忆"),
+      reqDetail.developerInstructions.indexOf("</项目记忆>"),
+      reqDetail.developerInstructions.indexOf("## 这个房间所属的需求"),
+    ];
+    expect(reqOrder.every((pos) => pos >= 0)).toBe(true);
+    expect([...reqOrder].sort((a, b) => a - b)).toEqual(reqOrder);
+    expect(reqDetail.dynamicTools.filter((tool) => tool.name.startsWith("suduo_memory_")).map((tool) => tool.name)).toEqual([
+      "suduo_memory_list",
+      "suduo_memory_read",
+    ]);
+
+    // 需求房间（需求查不到，只有 ref）：同样按 REQ-12 排第一。
+    const reqUnavailable = await context.roomSetup({
+      ...common,
+      requirement: { ref: { id: "req-12", number: 12, title: "订单详情" }, error: new Error("timeout") },
+    });
+    expect(memoryLines(reqUnavailable.developerInstructions)[0]).toContain("- REQ12-记忆 · 做法 · REQ-12");
+
+    // 外部讨论（Lark 行）：按 LK-7 排第一，规则与索引在外部讨论卡之前。
+    const ext = await context.roomSetup({
+      ...common,
+      requirement: null,
+      external: {
+        target: { externalItemId: "ext-7", number: 7, title: "导出慢", site: "feishu", baseToken: "b", tableId: "t", recordId: "r" },
+        record: null,
+        readError: new Error("unauth"),
+        url: null,
+      },
+    });
+    expect(memoryLines(ext.developerInstructions)[0]).toContain("- LK7-记忆 · 做法 · LK-7");
+    const extOrder = [
+      ext.developerInstructions.indexOf("- " + zh.ruleRoom),
+      ext.developerInstructions.indexOf("## 项目记忆"),
+      ext.developerInstructions.indexOf("</项目记忆>"),
+      ext.developerInstructions.indexOf("## 这个讨论所属的 Lark 需求"),
+    ];
+    expect(extOrder.every((pos) => pos >= 0)).toBe(true);
+    expect([...extOrder].sort((a, b) => a - b)).toEqual(extOrder);
+    expect(ext.dynamicTools.filter((tool) => tool.name.startsWith("suduo_memory_")).map((tool) => tool.name)).toEqual([
+      "suduo_memory_list",
+      "suduo_memory_read",
+    ]);
+
+    // 项目默认房间：无当前需求，不带需求标签的排第一。
+    const projRoom = await context.roomSetup({ ...common, requirement: null });
+    expect(memoryLines(projRoom.developerInstructions)[0]).toContain("- 通用做法 · 做法 — ");
+  });
+
+  it("讨论里的任务重建线程走最小开场分支时同样带 ruleRoom、索引与两个读工具（M10）", async () => {
+    const { context, service, sessions, project, roomTasks } = contextSetup();
+    context.setMemory(service);
+    service.create(PROJECT, input("部署约束"));
+    const session = sessions.create({ projectId: project.id, title: "房间任务", kind: "room_task", state: "active", locale: "zh-CN" });
+    roomTasks.upsert({
+      agentId: "agent-1",
+      roomId: "room-1",
+      threadRootId: "m-1",
+      sessionId: session.id,
+      remoteProjectId: PROJECT,
+      roomName: "订单中心 讨论",
+      requirementId: null,
+      requirementVersion: null,
+      lastTriggerSeq: 0,
+      lastRunId: null,
+      createdAt: Date.now(),
+    });
+    context.setRoomRebuilder(async () => null);
+    const zh = messagesFor("zh-CN").memory.prompt;
+    const rebuilt = await context.rebuildSetup(session.id);
+    expect(rebuilt).not.toBeNull();
+    expect(rebuilt!.developerInstructions).toContain("- " + zh.ruleRoom);
+    expect(rebuilt!.developerInstructions).toContain("## 项目记忆（只在这台电脑上，共 1 条）");
+    expect(rebuilt!.developerInstructions).toContain("- 部署约束 · 做法 — 附件测试要真实路径");
+    expect(rebuilt!.opening).toBeUndefined();
+    expect(rebuilt!.dynamicTools.filter((tool) => tool.name.startsWith("suduo_memory_")).map((tool) => tool.name)).toEqual([
+      "suduo_memory_list",
+      "suduo_memory_read",
+    ]);
+
+    service.saveSettings(PROJECT, { enabled: false });
+    const rebuiltOff = await context.rebuildSetup(session.id);
+    expect(rebuiltOff!.developerInstructions).not.toContain("项目记忆");
+    expect(rebuiltOff!.dynamicTools.some((tool) => tool.name.startsWith("suduo_memory_"))).toBe(false);
   });
 });
 

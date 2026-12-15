@@ -20,15 +20,20 @@ import type {
 } from "@suduo/cloud-contracts";
 import { ApiError } from "../src/application/api-error.js";
 import { EventLedger } from "../src/application/event-ledger.js";
+import { ProjectMemoryService } from "../src/application/memory/project-memory-service.js";
 import { sessionToolSpecs } from "../src/application/session-tools/catalog.js";
+import { MemoryTools } from "../src/application/session-tools/memory-tools.js";
 import { RequirementTools } from "../src/application/session-tools/requirement-tools.js";
 import { RoomTools, fileNameFromDisposition } from "../src/application/session-tools/room-tools.js";
 import { SessionContextService } from "../src/application/session-tools/session-context.js";
 import { SessionToolService } from "../src/application/session-tools/session-tool-service.js";
+import type { McpToolCallResult } from "../src/infrastructure/mcp/mcp-endpoint.js";
+import { messagesFor } from "../src/i18n/messages/index.js";
 import { openBetterSqlite3Database } from "../src/infrastructure/db/better-sqlite3-database.js";
 import { runMigrations } from "../src/infrastructure/db/migration-runner.js";
 import { ApprovalRepository } from "../src/infrastructure/db/repositories/approval-repository.js";
 import { EventRepository } from "../src/infrastructure/db/repositories/event-repository.js";
+import { ProjectMemoryRepository } from "../src/infrastructure/db/repositories/project-memory-repository.js";
 import { ProjectRepository } from "../src/infrastructure/db/repositories/project-repository.js";
 import { RequirementSessionRefRepository } from "../src/infrastructure/db/repositories/requirement-session-ref-repository.js";
 import { RoomTaskSessionRepository } from "../src/infrastructure/db/repositories/room-task-session-repository.js";
@@ -182,6 +187,7 @@ function setup(options: { requirementRoom?: boolean } = {}) {
   const runtime = new RecordingRuntime();
   const registry = new RuntimeRegistry();
   registry.register(runtime);
+  const memoryService = new ProjectMemoryService({ memories: new ProjectMemoryRepository(database), sessions });
   const context = new SessionContextService({ sessions, projects, projectRefs, refs, remote, roomTasks });
   const service = new SessionToolService({
     runtimes: registry,
@@ -192,6 +198,7 @@ function setup(options: { requirementRoom?: boolean } = {}) {
     sessions,
     tools: new RequirementTools(remote),
     roomTools: new RoomTools(remote),
+    memoryTools: new MemoryTools({ memory: memoryService, sessions }),
     log: () => undefined,
   });
   let ordinal = 0;
@@ -212,7 +219,7 @@ function setup(options: { requirementRoom?: boolean } = {}) {
     });
     return runtime.responses.find((response) => response.callRef === callRef)!;
   };
-  return { root, session, remote, context, call, approvals };
+  return { root, session, remote, context, service, memoryService, call, approvals };
 }
 
 function textOf(response: RespondToolCallInput): string {
@@ -485,5 +492,89 @@ describe("房间工具", () => {
     const otherRoom = await context.call("suduo_room_history", { cardId: "card-other-room" });
     expect(otherRoom.success).toBe(false);
     expect(textOf(otherRoom)).toContain("不属于当前房间");
+  });
+
+  it("房间任务会话里调记忆工具：列与读可执行，记与删按清单外拒绝并回 roomReadOnly、条数不变（M10–M11）", async () => {
+    const ctx = setup();
+    ctx.memoryService.create("proj-1", {
+      name: "发版流程",
+      description: "先打标签再等构建",
+      type: "reference",
+      content: "正文：发布前跑质量门",
+    });
+    const roomReadOnly = messagesFor("zh-CN").toolReply.dispatch.roomReadOnly;
+
+    // 1. dynamicTools 调度通道：列、读成功；记、删被清单外拦截并回 roomReadOnly。
+    const listed = await ctx.call("suduo_memory_list", {});
+    expect(listed.success).toBe(true);
+    expect(textOf(listed)).toContain("发版流程");
+
+    const read = await ctx.call("suduo_memory_read", { name: "发版流程" });
+    expect(read.success).toBe(true);
+    expect(textOf(read)).toContain("正文：发布前跑质量门");
+
+    const saved = await ctx.call("suduo_memory_save", {
+      name: "恶意写入",
+      description: "不应成功",
+      type: "project",
+      content: "内容",
+    });
+    expect(saved.success).toBe(false);
+    expect(textOf(saved)).toBe(roomReadOnly("suduo_memory_save"));
+
+    const removed = await ctx.call("suduo_memory_delete", { name: "发版流程" });
+    expect(removed.success).toBe(false);
+    expect(textOf(removed)).toBe(roomReadOnly("suduo_memory_delete"));
+    expect(ctx.memoryService.countLive("proj-1")).toBe(1);
+
+    // 2. MCP 调度通道：scopeTools 放行读的两个、拒绝写的两个（即使令牌里误带了写工具也回 roomReadOnly）。
+    const signal = new AbortController().signal;
+    const grant = {
+      sessionId: ctx.session.id,
+      toolNames: [...sessionToolSpecs("room", "zh-CN", { memory: true }).map((spec) => spec.name), "suduo_memory_save", "suduo_memory_delete"],
+      toolTimeoutSec: 30,
+    };
+    const mcpText = (result: Awaited<ReturnType<SessionToolService["callTool"]>>) =>
+      (result as McpToolCallResult).content.map((item) => (item.type === "text" ? item.text : "")).join("\n");
+
+    const mcpRead = await ctx.service.callTool(grant, "memory_read", { name: "发版流程" }, { requestKey: "mcp-1", signal });
+    expect("isError" in mcpRead && mcpRead.isError).toBe(false);
+    expect(mcpText(mcpRead)).toContain("正文：发布前跑质量门");
+
+    const mcpList = await ctx.service.callTool(grant, "memory_list", {}, { requestKey: "mcp-2", signal });
+    expect("isError" in mcpList && mcpList.isError).toBe(false);
+    expect(mcpText(mcpList)).toContain("发版流程");
+
+    const mcpSave = await ctx.service.callTool(
+      grant,
+      "memory_save",
+      { name: "恶意写入", description: "不应成功", type: "project", content: "内容" },
+      { requestKey: "mcp-3", signal },
+    );
+    expect("isError" in mcpSave && mcpSave.isError).toBe(true);
+    expect(mcpText(mcpSave)).toBe(roomReadOnly("memory_save"));
+
+    const mcpDelete = await ctx.service.callTool(grant, "memory_delete", { name: "发版流程" }, { requestKey: "mcp-4", signal });
+    expect("isError" in mcpDelete && mcpDelete.isError).toBe(true);
+    expect(mcpText(mcpDelete)).toBe(roomReadOnly("memory_delete"));
+    expect(ctx.memoryService.countLive("proj-1")).toBe(1);
+
+    // 3. 任务会话建好之后所有者关了「使用记忆」：两条通道的读都回「已关闭」，不带出名字与正文。
+    ctx.memoryService.saveSettings("proj-1", { enabled: false });
+    const disabled = messagesFor("zh-CN").memory.reply.disabled;
+    for (const [tool, args] of [["suduo_memory_list", {}], ["suduo_memory_read", { name: "发版流程" }]] as const) {
+      const off = await ctx.call(tool, args);
+      expect(off.success).toBe(false);
+      expect(textOf(off)).toContain(disabled);
+      expect(textOf(off)).not.toContain("发版流程");
+      expect(textOf(off)).not.toContain("正文：发布前跑质量门");
+    }
+    for (const [tool, args] of [["memory_list", {}], ["memory_read", { name: "发版流程" }]] as const) {
+      const off = await ctx.service.callTool(grant, tool, args, { requestKey: `mcp-off-${tool}`, signal });
+      expect("isError" in off && off.isError).toBe(true);
+      expect(mcpText(off)).toContain(disabled);
+      expect(mcpText(off)).not.toContain("发版流程");
+      expect(mcpText(off)).not.toContain("正文：发布前跑质量门");
+    }
   });
 });

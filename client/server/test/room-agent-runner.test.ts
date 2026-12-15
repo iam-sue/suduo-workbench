@@ -795,8 +795,8 @@ describe("RoomAgentRunner", () => {
       expect(context.context.toolContext(record.sessionId)).toMatchObject({
         requirement: null,
         external: { externalItemId: "item-12", number: 12, recordId: "recA", baseToken: "bascn1", tableId: "tbl1", title: "注册流程简化（新）" },
-        // 执行中：改动提案挂在这次任务上（X6）。
-        room: { allowedTools: names, runId: "run-x" },
+        // 执行中：改动提案挂在这次任务上（X6）；room.allowedTools 另认项目记忆只读的两个（实际挂没挂看「使用记忆」开关）。
+        room: { allowedTools: [...names, "suduo_memory_list", "suduo_memory_read"], runId: "run-x" },
       });
       // 读取说明：一开始就回写一次进度，完成时也带上。
       await until(() => context.remote.progress.some((entry) => entry.body.contextCode !== undefined), "context progress");

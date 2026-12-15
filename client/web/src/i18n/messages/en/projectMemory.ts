@@ -9,7 +9,7 @@ export const projectMemory = {
   loadFailed: (reason: string) => `Couldn't load memories: ${reason}`,
   settings: {
     enabled: "Use memory in this project's sessions",
-    enabledHint: "When off, new sessions start without memory and the agent can't read or save it. Existing memories are kept.",
+    enabledHint: "When off, new sessions start without memory and the agent can't read or save it. Existing memories are kept. While on, your agent also gets it (read-only) when it takes a task in a discussion, and what it reads out is visible to the room, just like its answers.",
     autoSave: "Let the agent save memories on its own",
     autoSaveHint: "When off, the agent saves a memory only when you explicitly say “remember this”.",
     saveFailed: "Couldn't save the switch",

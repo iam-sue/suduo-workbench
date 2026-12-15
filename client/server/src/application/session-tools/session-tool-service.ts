@@ -57,9 +57,11 @@ import {
   isMemoryWriteTool,
   isOpsToolName,
   memoryScope,
+  MEMORY_READ_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
   opsScope,
   OPS_TOOL_NAMES,
+  roomScope,
   isLarkCommentCreateTool,
   isLarkWriteTool,
   isRequirementCreateTool,
@@ -1699,8 +1701,12 @@ function scopeTools(context: ToolSessionContext): string[] {
   const base = scope === "requirement" || scope === "project" ? [...sessionToolNames(scope), ...LARK_TOOL_NAMES] : sessionToolNames(scope);
   // 运维工具（K16）：只在有分配时挂，这里一律认得，实际挂没挂以令牌授予的为准；房间不挂。
   const withOps = opsScope(scope) ? [...base, ...OPS_TOOL_NAMES] : base;
-  // 项目记忆工具（ADR-0028）同运维工具：这里一律认得，实际挂没挂（开关、子会话只读）以令牌授予的为准；房间不挂。
-  const withMemory = memoryScope(scope) ? [...withOps, ...MEMORY_TOOL_NAMES] : withOps;
+  // 项目记忆工具（ADR-0028、项目记忆收口 M10–M11）同运维工具：这里一律认得，实际挂没挂（开关、子会话只读）以令牌授予的为准；房间只挂读的两个。
+  const withMemory = memoryScope(scope)
+    ? [...withOps, ...MEMORY_TOOL_NAMES]
+    : roomScope(scope)
+      ? [...withOps, ...MEMORY_READ_TOOL_NAMES]
+      : withOps;
   // 知识库工具（K2-2）同理：实际挂没挂（有没有知识库、开关）以令牌授予的为准；房间不挂。
   const names = docsScope(scope) ? [...withMemory, ...DOCS_TOOL_NAMES] : withMemory;
   if (context.delegateChild === true) return [...names, DELEGATE_SUBMIT_TOOL_NAME];

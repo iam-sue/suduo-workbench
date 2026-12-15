@@ -812,6 +812,7 @@ export class RoomAgentRunner {
     const setup = await this.deps.context.roomSetup({
       locale,
       projectRoot: project.rootPath,
+      remoteProjectId: room.projectId,
       ownerName: agent?.owner.displayName ?? messagesFor(locale).roomPrompt.setup.ownerFallback,
       agentKind,
       deviceName: agent?.deviceName ?? messagesFor(locale).roomPrompt.setup.deviceFallback,

@@ -767,9 +767,9 @@ function handoffSpecs(locale: Locale, d: ServerMessages["toolSpec"]): Record<Han
 }
 
 /**
- * 项目记忆工具（ADR-0028；需求「项目记忆、知识库与工作方式」4.1.2）：项目的「使用记忆」开着时，需求会话、项目会话、
- * 从 Lark 行开的会话挂四个（列、读、记、删）；它们的委派子会话、评审会话、并行试做的版本只留读的两个（R7）；讨论里的任务不挂。
- * 只动本机的记忆，不确认、直接执行（R2）。
+ * 项目记忆工具（ADR-0028；需求「项目记忆、知识库与工作方式」4.1.2、「项目记忆收口」M10–M11）：项目的「使用记忆」开着时，
+ * 需求会话、项目会话、从 Lark 行开的会话挂四个（列、读、记、删）；它们的委派子会话、评审会话、并行试做的版本只留读的两个（R7）；
+ * 讨论里的任务（三种 room scope）只挂读的两个（M10、M11）。只动本机的记忆，不确认、直接执行（R2）。
  */
 export const MEMORY_TOOL_NAMES: readonly SuDuoMemoryToolName[] = SUDUO_MEMORY_TOOL_NAMES;
 
@@ -781,6 +781,9 @@ export function isMemoryToolName(name: string): name is SuDuoMemoryToolName {
 export function isMemoryWriteTool(name: string): boolean {
   return isSuDuoMemoryWriteToolName(name);
 }
+
+/** 只读的两个记忆工具（列、读）：讨论里的任务只挂这两个（M10、M11）。 */
+export const MEMORY_READ_TOOL_NAMES: readonly SuDuoMemoryToolName[] = MEMORY_TOOL_NAMES.filter((name) => !isMemoryWriteTool(name));
 
 function memorySpecs(locale: Locale): Record<SuDuoMemoryToolName, RuntimeToolSpec> {
   const d = messagesFor(locale).toolSpec;
@@ -1016,8 +1019,8 @@ export type SessionToolScope = "requirement" | "project" | "external" | "room" |
 /**
  * 工具定义按会话的语言给出（建线程时下发，之后不变）。`lark`：项目接了 Lark 看板时在需求会话、项目会话上加 Lark 工具
  * （K13；从 Lark 行开的会话本来就有）。`ops`：本会话项目里有分配给我的运维账号时在需求会话、项目会话、从 Lark 行开的会话上加
- * 运维工具（团队运维账号 K16）；房间三种 scope 不加。`memory`：项目的「使用记忆」开着时在这三种会话上加项目记忆工具
- * （ADR-0028，R7、R10）；房间不加。`docs`：项目有知识库且「使用知识库」开着时在这三种会话上加知识库工具（K2-2，KS8）；房间不加。
+ * 运维工具（团队运维账号 K16）；房间三种 scope 不加。`memory`：项目的「使用记忆」开着时在这三种会话上加四个项目记忆工具
+ * （ADR-0028，R7、R10），三种房间 scope 只加读的两个（列、读；M10、M11）。`docs`：项目有知识库且「使用知识库」开着时在这三种会话上加知识库工具（K2-2，KS8）；房间不加。
  */
 export function sessionToolSpecs(
   scope: SessionToolScope,
@@ -1035,7 +1038,14 @@ export function sessionToolSpecs(
   const ops = opsSpecs(locale);
   const base = options.lark === true && (scope === "requirement" || scope === "project") ? [...sessionToolNames(scope), ...LARK_TOOL_NAMES] : sessionToolNames(scope);
   const withOps = options.ops === true && opsScope(scope) ? [...base, ...OPS_TOOL_NAMES] : base;
-  const withMemory = options.memory === true && memoryScope(scope) ? [...withOps, ...MEMORY_TOOL_NAMES] : withOps;
+  const withMemory =
+    options.memory !== true
+      ? withOps
+      : memoryScope(scope)
+        ? [...withOps, ...MEMORY_TOOL_NAMES]
+        : roomScope(scope)
+          ? [...withOps, ...MEMORY_READ_TOOL_NAMES]
+          : withOps;
   const names = options.docs === true && docsScope(scope) ? [...withMemory, ...DOCS_TOOL_NAMES] : withMemory;
   const memories = memorySpecs(locale);
   const documents = docsSpecs(locale);
@@ -1090,9 +1100,14 @@ export function docsScope(scope: SessionToolScope): boolean {
   return scope === "requirement" || scope === "project" || scope === "external";
 }
 
-/** 能挂项目记忆工具的 scope（R7）：需求会话、项目会话、从 Lark 行开的会话（含它们的委派子会话、评审会话、试做版本，只读）。 */
+/** 能挂全部四个项目记忆工具的 scope（R7）：需求会话、项目会话、从 Lark 行开的会话（含它们的委派子会话、评审会话、试做版本，只读）；讨论里的任务（三种 room scope）只挂读的两个（M10、M11）。 */
 export function memoryScope(scope: SessionToolScope): boolean {
   return scope === "requirement" || scope === "project" || scope === "external";
+}
+
+/** 三种讨论任务 scope：挂项目记忆时只挂读的两个（列、读；M10、M11）。 */
+export function roomScope(scope: SessionToolScope): boolean {
+  return scope === "room" || scope === "room_requirement" || scope === "room_external";
 }
 
 /** 能挂运维工具的 scope（K16）：需求会话、项目会话、从 Lark 行开的会话（含它们的委派子会话、评审会话）。 */

@@ -340,6 +340,7 @@ describe("房间开场：英文会话", () => {
     const setup = await context.roomSetup({
       locale: "en",
       projectRoot: root,
+      remoteProjectId: "proj-1",
       ownerName: "陈思远",
       agentKind: "codex",
       deviceName: "MacBook",
@@ -366,6 +367,7 @@ describe("房间开场：英文会话", () => {
     const setup = await context.roomSetup({
       locale: "en",
       projectRoot: root,
+      remoteProjectId: "proj-1",
       ownerName: "陈思远",
       agentKind: "codex",
       deviceName: "MacBook",
@@ -385,6 +387,7 @@ describe("房间开场：英文会话", () => {
     const setup = await context.roomSetup({
       locale: "en",
       projectRoot: root,
+      remoteProjectId: "proj-1",
       ownerName: "陈思远",
       agentKind: "codex",
       deviceName: "MacBook",
@@ -426,6 +429,7 @@ describe("房间开场：英文会话", () => {
     const setup = await context.roomSetup({
       locale: "zh-CN",
       projectRoot: root,
+      remoteProjectId: "proj-1",
       ownerName: "陈思远",
       agentKind: "codex",
       deviceName: "MacBook",

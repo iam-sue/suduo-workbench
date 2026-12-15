@@ -328,6 +328,7 @@ describe("项目会话与重建（英文会话）", () => {
     const result = await service.roomSetup({
       locale: "en",
       projectRoot: root,
+      remoteProjectId: "proj-1",
       ownerName: "陈思远",
       agentKind: "codex",
       deviceName: "MacBook",

@@ -10,7 +10,7 @@ export const projectMemory = {
   loadFailed: (reason: string) => `记忆读不出来：${reason}`,
   settings: {
     enabled: "在这个项目的会话里使用记忆",
-    enabledHint: "关掉后，新开的会话不带记忆、Agent 也不能读写；已有的记忆留着。",
+    enabledHint: "关掉后，新开的会话不带记忆、Agent 也不能读写；已有的记忆留着。开着时，讨论里你的 Agent 接任务也会带上（只读），它读出来的内容和回答一样，房间里的人看得到。",
     autoSave: "允许 Agent 主动记",
     autoSaveHint: "关掉后，只有你明确说「记住」时 Agent 才会记。",
     saveFailed: "开关没有保存成功",
