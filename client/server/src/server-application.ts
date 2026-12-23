@@ -619,7 +619,7 @@ export function createSuDuoApplication(
     env: () => agentChildEnv(agentEnvironment),
     filePath: agentUpdatesPathFor(settingsFile),
     liveProcesses: (agentId) => registry.findByAgent(agentId)?.liveProcessCount?.() ?? 0,
-    // Claude 升级后主动问一次模型列表（R12）；ACP 拿模型要真开会话，不探测。
+    // Claude 升级后主动问模型列表（R12）；ACP 拿模型要真开会话，不探测。
     afterUpgrade: async (agentId) => {
       if (agentId === CLAUDE_AGENT_ID) await claudeRuntime.probeModels();
     },

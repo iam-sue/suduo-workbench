@@ -1625,14 +1625,34 @@ export class ClaudeRuntime implements AgentRuntime {
   }
 
   /**
-   * 升级后主动问一次可用模型（需求「Agent 版本检查与一键升级」R12）：起一次查询但不发消息（不花额度），
-   * persistSession: false 不留会话记录，不读用户与项目设置（不触发它们的 hooks），不挂 MCP；拿到 supportedModels 就关掉，
-   * 结果照常经 onSupportedModels 写进模型缓存。接入方式同真会话（SuDuo 保管的 Key 走 flag 层设置文件）。拿不到返回 false。
+   * 升级后主动问可用模型（需求「Agent 版本检查与一键升级」R12），问两轮：Claude Code 启动时先按本地缓存的模型目录回答，
+   * 新目录在后台下载，同一个进程里再问也不变；只问一轮拿到的是升级前的旧列表。所以第一轮问完留 settleMs 让目录下载好，
+   * 第二轮另起一个进程拿新的。每轮拿到的都经 onSupportedModels 写进模型缓存；一轮都没拿到返回 false。
    */
-  async probeModels(timeoutMs = 30_000): Promise<boolean> {
+  async probeModels(options: { timeoutMs?: number; settleMs?: number } = {}): Promise<boolean> {
+    const { timeoutMs = 30_000, settleMs = 4_000 } = options;
+    let reported = false;
+    for (const [index, holdMs] of [settleMs, 0].entries()) {
+      try {
+        const outcome = await this.probeModelsOnce(timeoutMs, holdMs);
+        if (outcome === "unavailable") return reported;
+        if (outcome === "reported") reported = true;
+        else this.log({ event: "claude.probe_models_failed", round: index + 1, message: `timed out after ${String(timeoutMs)}ms` });
+      } catch (error) {
+        this.log({ event: "claude.probe_models_failed", round: index + 1, message: messageOf(error) });
+      }
+    }
+    return reported;
+  }
+
+  /**
+   * 问一轮：起一次查询但不发消息（不花额度），persistSession: false 不留会话记录，不读用户与项目设置（不触发它们的 hooks），
+   * 不挂 MCP；拿到 supportedModels 后再留 holdMs 才关掉。接入方式同真会话（SuDuo 保管的 Key 走 flag 层设置文件）。
+   */
+  private async probeModelsOnce(timeoutMs: number, holdMs: number): Promise<"reported" | "timeout" | "unavailable"> {
     const executable = this.options.resolveExecutable();
     const listener = this.options.onSupportedModels;
-    if (executable === null || listener === undefined) return false;
+    if (executable === null || listener === undefined) return "unavailable";
     const sdk = await this.sdk();
     const launch = this.options.launch?.(true, undefined) ?? null;
     // 不读用户设置（免得触发它的 hooks），但它 env 里配的中转地址、令牌要带上，否则问到的是另一种接入下的模型。
@@ -1654,7 +1674,7 @@ export class ClaudeRuntime implements AgentRuntime {
     });
     let timer: NodeJS.Timeout | undefined;
     try {
-      if (typeof query.supportedModels !== "function") return false;
+      if (typeof query.supportedModels !== "function") return "unavailable";
       const models = await Promise.race([
         query.supportedModels(),
         new Promise<null>((resolve) => {
@@ -1662,9 +1682,10 @@ export class ClaudeRuntime implements AgentRuntime {
           timer.unref?.();
         }),
       ]);
-      if (!Array.isArray(models)) return false;
+      if (!Array.isArray(models)) return "timeout";
       listener(models);
-      return true;
+      if (holdMs > 0) await new Promise((resolve) => setTimeout(resolve, holdMs));
+      return "reported";
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       query.close();

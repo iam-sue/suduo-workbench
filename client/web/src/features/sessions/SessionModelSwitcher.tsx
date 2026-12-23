@@ -98,6 +98,49 @@ export function effortLabel(value: string | null, t: Messages = messagesFor(curr
   return effortName(value, t);
 }
 
+/**
+ * 会话里可选的模型（电脑的模型菜单、手机的会话设置）：每次打开都重新取，Agent 升级后开着的会话也能看到新模型。
+ * 重取期间先显示上一次的，取不到也保留上一次的；从没取到过为 null（正在取）或空数组（取失败）。
+ */
+export function useSessionModels(agentId: string, open: boolean): CodexModelOptionDto[] | null {
+  const t = useT();
+  const messages = useRef(t);
+  useEffect(() => {
+    messages.current = t;
+  });
+  const [items, setItems] = useState<CodexModelOptionDto[] | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    // 关了又开时，先发的请求后回来不能盖掉新的。
+    let latest = true;
+    // Codex 用 model/list；其他 Agent 按自己的选项（多 Agent S5）。
+    void (agentId === "codex" ? api.codexModels() : api.agentModels(agentId))
+      .then((result) => {
+        if (!latest) return;
+        setItems(
+          result.items ??
+            result.models.map((id) => ({
+              id,
+              model: id,
+              displayName: prettifyModel(id, messages.current),
+              isDefault: false,
+              supportedReasoningEfforts: [],
+              defaultReasoningEffort: null,
+            })),
+        );
+      })
+      .catch(() => {
+        if (latest) setItems((previous) => previous ?? []);
+      });
+    return () => {
+      latest = false;
+    };
+  }, [agentId, open]);
+
+  return items;
+}
+
 /** Codex 的全局默认模型与推理强度（会话里「跟随默认」指的就是它）。 */
 export interface CodexDefaults {
   model: string | null;
@@ -140,34 +183,12 @@ export function SessionModelSwitcher({
 }) {
   const t = useT();
   const text = t.conversation.model;
-  const [items, setItems] = useState<CodexModelOptionDto[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [innerOpen, setInnerOpen] = useState(false);
+  const isOpen = open ?? innerOpen;
+  const items = useSessionModels(session.agentId, isOpen);
   /** SuDuo 里给这家 Agent 设的默认（A4，各家含 Codex）；还没取到为 null。 */
   const [agentDefaults, setAgentDefaults] = useState<AgentModelDefaultsDto | null>(null);
-  /** 列表只取一次（取过、或正在取就不再发）。 */
-  const requested = useRef(false);
-
-  const load = (open: boolean) => {
-    if (!open || items !== null || requested.current) return;
-    requested.current = true;
-    // Codex 用 model/list；其他 Agent 按自己的选项（多 Agent S5）。
-    void (session.agentId === "codex" ? api.codexModels() : api.agentModels(session.agentId))
-      .then((result) =>
-        setItems(
-          result.items ??
-            result.models.map((id) => ({
-              id,
-              model: id,
-              displayName: prettifyModel(id, t),
-              isDefault: false,
-              supportedReasoningEfforts: [],
-              defaultReasoningEffort: null,
-            })),
-        ),
-      )
-      .catch(() => setItems([]));
-  };
 
   // 「跟随默认」实际会用 SuDuo 里给这家设的默认（服务端开回合时解析，各家含 Codex）：挂载时就取，芯片在打开菜单前
   // 也按它显示（A4 复核中 1）；取不到就当没设。
@@ -185,11 +206,6 @@ export function SessionModelSwitcher({
       alive = false;
     };
   }, [session.agentId]);
-
-  // 由外面打开时同样去取列表（load 自己只取一次）。
-  useEffect(() => {
-    if (open === true) load(true);
-  }, [open]);
 
   const apply = async (patch: { model?: string | null; reasoningEffort?: string | null }) => {
     setSaving(true);
@@ -223,7 +239,6 @@ export function SessionModelSwitcher({
   const labelOf = (model: string) => (isCodex ? prettifyModel(model, t) : find(model)?.displayName || prettifyAgentModel(model, t));
   const chipLabel =
     sessionModel !== null ? labelOf(sessionModel) : actualModel !== null ? labelOf(actualModel) : defaultModel === null ? text.defaultModel : labelOf(defaultModel);
-  const isOpen = open ?? innerOpen;
   const agentName = session.agent?.displayName ?? knownAgentName(session.agentId) ?? session.agentId;
   // SuDuo 的默认推理强度是配着默认模型设的：会话换了别的模型时，只在确知它支持这一档时才套用（与服务端同一规则）。
   const defaultEffort =
@@ -244,7 +259,6 @@ export function SessionModelSwitcher({
       modal={false}
       open={isOpen}
       onOpenChange={(next) => {
-        load(next);
         setInnerOpen(next);
         onOpenChange?.(next);
       }}

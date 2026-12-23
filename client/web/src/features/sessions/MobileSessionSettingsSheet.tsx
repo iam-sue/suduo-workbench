@@ -1,12 +1,11 @@
 import type {
   AgentModelDefaultsDto,
   ApprovalMode,
-  CodexModelOptionDto,
   RuntimeApprovalMode,
   SessionDto,
 } from "@suduo/client-contracts";
 import { CheckIcon, Settings2Icon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client.js";
 import type { ThreadSettings } from "../../event-projection/reducer.js";
 import type { ContextUsage } from "../../event-projection/timeline.js";
@@ -19,6 +18,7 @@ import {
   menuEfforts,
   prettifyAgentModel,
   prettifyModel,
+  useSessionModels,
   type CodexDefaults,
 } from "./SessionModelSwitcher.js";
 import {
@@ -102,33 +102,10 @@ export function MobileSessionSettingsSheet({
   const modeText = t.workbench.approvalMode;
   const modes = t.settingsAgent.execution.modes;
 
-  const [items, setItems] = useState<CodexModelOptionDto[] | null>(null);
+  const items = useSessionModels(session.agentId, open && canSwitchModel);
   const [agentDefaults, setAgentDefaults] = useState<AgentModelDefaultsDto | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmFull, setConfirmFull] = useState(false);
-  const requested = useRef(false);
-
-  useEffect(() => {
-    if (!open || !canSwitchModel) return;
-    if (items === null && !requested.current) {
-      requested.current = true;
-      void (session.agentId === "codex" ? api.codexModels() : api.agentModels(session.agentId))
-        .then((result) =>
-          setItems(
-            result.items ??
-              result.models.map((id) => ({
-                id,
-                model: id,
-                displayName: prettifyModel(id, t),
-                isDefault: false,
-                supportedReasoningEfforts: [],
-                defaultReasoningEffort: null,
-              })),
-          ),
-        )
-        .catch(() => setItems([]));
-    }
-  }, [open, canSwitchModel, items, session.agentId, t]);
 
   useEffect(() => {
     if (!open || !canSwitchModel || agentDefaults !== null) return;

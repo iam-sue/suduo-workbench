@@ -682,17 +682,52 @@ describe("Claude 运行时", () => {
   it("升级后探测模型（Agent 升级 R12）：不发消息、不留会话记录、不读用户设置，拿到就关；进程数按活着的查询算", async () => {
     const models: ModelInfo[] = [{ value: "claude-fable-5-2", displayName: "Fable 5.2", description: "" }];
     const context = setup({ models });
-    expect(await context.runtime.probeModels()).toBe(true);
-    expect(context.reportedModels).toEqual([models]);
-    const probe = context.queries[0]!;
-    expect(probe.options).toMatchObject({ persistSession: false, settingSources: [], strictMcpConfig: true, mcpServers: {} });
-    expect(probe.calls).toEqual(["supportedModels", "close"]);
-    expect(probe.received).toEqual([]);
+    expect(await context.runtime.probeModels({ settleMs: 0 })).toBe(true);
+    expect(context.queries).toHaveLength(2);
+    for (const probe of context.queries) {
+      expect(probe.options).toMatchObject({ persistSession: false, settingSources: [], strictMcpConfig: true, mcpServers: {} });
+      expect(probe.calls).toEqual(["supportedModels", "close"]);
+      expect(probe.received).toEqual([]);
+    }
     expect(context.runtime.liveProcessCount()).toBe(0);
 
     const missing = setup({ executable: null, models });
     expect(await missing.runtime.probeModels()).toBe(false);
     expect(missing.queries).toEqual([]);
+  });
+
+  it("升级后探测模型问两轮：第一轮是升级前缓存的旧目录，等它下载完新目录才关，第二轮另起进程拿到新的", async () => {
+    const model = (value: string): ModelInfo => ({ value, displayName: value, description: "" });
+    let catalog = [model("opus-old")];
+    const reported: ModelInfo[][] = [];
+    const logs: Array<Record<string, unknown>> = [];
+    let round = 0;
+    let failFirst = false;
+    const sdk = {
+      query: () => {
+        round += 1;
+        const failing = failFirst && round === 1;
+        // 启动时就定下这个进程的答案；新目录稍后才下载好，进程关早了就没有。
+        const answer = catalog;
+        const download = setTimeout(() => (catalog = [model("opus-new")]), 10);
+        return {
+          supportedModels: () => (failing ? new Promise(() => undefined) : Promise.resolve(answer)),
+          close: () => clearTimeout(download),
+        };
+      },
+      sessionExists: async () => false,
+    } as unknown as ClaudeSdk;
+    const runtime = new ClaudeRuntime({ resolveExecutable: () => "/usr/local/bin/claude", env: () => ({}), sdk, onSupportedModels: (models) => reported.push([...models] as ModelInfo[]), log: (line) => logs.push(line) });
+    expect(await runtime.probeModels({ settleMs: 60 })).toBe(true);
+    expect(reported.map((models) => models[0]!.value)).toEqual(["opus-old", "opus-new"]);
+    expect(logs).toEqual([]);
+
+    // 第一轮超时：记日志，第二轮照问。
+    round = 0;
+    failFirst = true;
+    expect(await runtime.probeModels({ timeoutMs: 30, settleMs: 0 })).toBe(true);
+    expect(reported).toHaveLength(3);
+    expect(logs).toEqual([expect.objectContaining({ event: "claude.probe_models_failed", round: 1 })]);
   });
 
   it("推理强度：启动时带上，回合间改了就实时下发；SuDuo 的档位换算成 Claude 的（多 Agent S5）", async () => {

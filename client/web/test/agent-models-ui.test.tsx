@@ -134,6 +134,33 @@ describe("模型芯片显示当前实际模型", () => {
     expect(q(node, "model-chip")?.querySelector("span.truncate")?.textContent).toBe("Smart Two");
   });
 
+  it("每次打开菜单都重新取列表：Agent 升级后开着的会话也能看到新模型；重取失败时保留上一次的", async () => {
+    const list = (name: string) => ({ models: ["opus"], items: [option("opus", name, ["high"], true)], source: "agent", updatedAt: 1 });
+    apiMocks.agentModels.mockResolvedValueOnce(list("Opus 5.5")).mockResolvedValueOnce(list("Opus 5.6")).mockRejectedValueOnce(new Error("offline"));
+    const element = (open: boolean) => (
+      <TooltipProvider>
+        <SessionModelSwitcher session={session({ model: "opus" })} provider={null} open={open} onChanged={vi.fn()} onOpenSettings={vi.fn()} onError={vi.fn()} />
+      </TooltipProvider>
+    );
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const show = async (open: boolean) => {
+      await act(async () => root?.render(element(open)));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    const label = () => q(host, "model-chip")?.querySelector("span.truncate")?.textContent;
+    await show(false);
+    expect(apiMocks.agentModels).not.toHaveBeenCalled();
+    for (const [index, expected] of ["Opus 5.5", "Opus 5.6", "Opus 5.6"].entries()) {
+      await show(true);
+      expect(apiMocks.agentModels).toHaveBeenCalledTimes(index + 1);
+      expect(label()).toBe(expected);
+      await show(false);
+    }
+  });
+
   it("推理强度：非 Codex 只列所选模型支持的档位（可以没有），对不上模型时列这家报过的全部；Codex 没声明时给通用几档", () => {
     const items = [option("opus", "Opus", ["low", "high", "max"]), option("haiku", "Haiku", []), option("x", "X", ["medium", "ultra"])];
     expect(menuEfforts(false, items[0], items)).toEqual(["low", "high", "max"]);

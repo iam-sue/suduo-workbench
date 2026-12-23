@@ -43,7 +43,7 @@ export interface AgentUpdateServiceOptions {
   filePath: string | null;
   /** 这家 Agent 还在跑的进程数（升级后它们仍是旧版本；自动升级要等它为 0）。 */
   liveProcesses: (agentId: string) => number;
-  /** 升级成功后（Claude 主动问一次模型列表，需求 R12）；出错不影响升级结果。 */
+  /** 升级成功后（Claude 主动问模型列表，需求 R12）；出错不影响升级结果。 */
   afterUpgrade?: (agentId: string) => Promise<void>;
   /** Claude Code 的更新渠道（它设置里的 autoUpdatesChannel）；读不到按 latest。 */
   claudeChannel?: () => Promise<"latest" | "stable">;
