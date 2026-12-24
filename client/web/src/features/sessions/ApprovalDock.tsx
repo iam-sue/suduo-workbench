@@ -112,6 +112,9 @@ const LEGACY_CHOICES: ApprovalChoice[] = [
 
 const DECISIONS: readonly ApprovalDecision[] = ["accept", "acceptForSession", "acceptAlways", "decline", "declineAlways", "cancel"];
 
+// 卡片按审批 id 重建，下一项从顶部开始读。同一项执行中刷新时保留滚动位置。
+const DOCK_CARD = "group/dock min-h-28 overflow-y-auto";
+
 function isDecision(value: unknown): value is ApprovalDecision {
   return typeof value === "string" && (DECISIONS as readonly string[]).includes(value);
 }
@@ -255,10 +258,12 @@ export function ApprovalDock({
     return (
       <>
         <section
+          key={current.id}
           ref={dockRef}
           tabIndex={-1}
           className={cn(
-            "group/dock mx-auto mb-2 w-full max-w-[760px] rounded-lg border bg-card shadow-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            DOCK_CARD,
+            "mx-auto mb-2 w-full max-w-[760px] rounded-lg border bg-card shadow-2 outline-none focus-visible:ring-2 focus-visible:ring-ring",
             dangerous ? "border-danger/60" : "border-warning/40",
             phone && "rounded-xl",
           )}
@@ -275,7 +280,6 @@ export function ApprovalDock({
             </div>
           )}
           <ToolConfirmationCard
-            key={current.id}
             executing={current.status === "deciding"}
             confirmation={toolConfirmation}
             position={ordered.length > 1 ? ordered.length : null}
@@ -333,10 +337,12 @@ export function ApprovalDock({
     return (
       <>
         <section
+          key={current.id}
           ref={dockRef}
           tabIndex={-1}
           className={cn(
-            "group/dock mx-auto mb-2 w-full max-w-[760px] rounded-lg border bg-card shadow-2 outline-none",
+            DOCK_CARD,
+            "mx-auto mb-2 w-full max-w-[760px] rounded-lg border bg-card shadow-2 outline-none",
             !phone && "focus-visible:ring-2 focus-visible:ring-ring",
             deleting || ops?.account.environment === "prod" || mobileDangerous ? "border-danger/50" : "border-warning/40",
             phone && "rounded-xl",
@@ -365,15 +371,15 @@ export function ApprovalDock({
             </div>
           )}
           {ops !== null ? (
-            <OpsToolCallCard key={current.id} {...cardProps} ops={ops} />
+            <OpsToolCallCard {...cardProps} ops={ops} />
           ) : requirementCreate !== null ? (
-            <RequirementCreateCard key={current.id} {...cardProps} preview={requirementCreate.preview} previewMissing={requirementCreate.missing} />
+            <RequirementCreateCard {...cardProps} preview={requirementCreate.preview} previewMissing={requirementCreate.missing} />
           ) : larkComment !== null ? (
-            <LarkCommentCard key={current.id} {...cardProps} preview={larkComment.preview} previewMissing={larkComment.missing} />
+            <LarkCommentCard {...cardProps} preview={larkComment.preview} previewMissing={larkComment.missing} />
           ) : larkChange === null ? (
-            <ToolCallCard key={current.id} {...cardProps} />
+            <ToolCallCard {...cardProps} />
           ) : (
-            <LarkChangeCard key={current.id} {...cardProps} change={larkChange.change} previewMissing={larkChange.missing} deleting={deleting} />
+            <LarkChangeCard {...cardProps} change={larkChange.change} previewMissing={larkChange.missing} deleting={deleting} />
           )}
         </section>
         {dangerDialog}
@@ -406,10 +412,12 @@ export function ApprovalDock({
     return (
       <>
         <section
+          key={current.id}
           ref={dockRef}
           tabIndex={-1}
           className={cn(
-            "group/dock mb-2 w-full rounded-xl border bg-card shadow-2 outline-none",
+            DOCK_CARD,
+            "mb-2 w-full rounded-xl border bg-card shadow-2 outline-none",
             mobileDangerous ? "border-danger/60" : "border-warning/50",
           )}
           aria-label={text.label}
@@ -557,9 +565,10 @@ export function ApprovalDock({
 
   return (
     <section
+      key={current.id}
       ref={dockRef}
       tabIndex={-1}
-      className="group/dock mx-auto mb-2 w-full max-w-[760px] rounded-lg border border-warning/40 bg-card shadow-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(DOCK_CARD, "mx-auto mb-2 w-full max-w-[760px] rounded-lg border border-warning/40 bg-card shadow-2 outline-none focus-visible:ring-2 focus-visible:ring-ring")}
       aria-label={text.label}
       data-testid="approval-card"
       data-status="pending"
@@ -952,7 +961,7 @@ function LarkChangeCard({
             {lark.deleteWarning}
           </p>
         ) : (
-          <LarkChangeTable change={change} creating={creating} />
+          <LarkChangeTable change={change} creating={creating} scrollFields={!phone} />
         )}
         {previewMissing || change.previewError !== undefined ? (
           <p className="m-0 flex items-center gap-1.5 text-small text-foreground" role="note" data-testid="lark-change-preview-error">
@@ -1423,7 +1432,7 @@ export function requirementCreateOf(card: ToolCallConfirmationDto): { preview: R
 }
 
 /** 「字段 / 当前 / 写入后」（新建时没有「当前」一列）。值很长时在格子里滚动；被截断的（clipped）在表下写明只显示了前 N 字。 */
-export function LarkChangeTable({ change, creating }: { change: LarkChangePreviewDto; creating: boolean }) {
+export function LarkChangeTable({ change, creating, scrollFields = true }: { change: LarkChangePreviewDto; creating: boolean; scrollFields?: boolean }) {
   const t = useT();
   const lark = t.conversation.approval.lark;
   const cell = "px-2 py-1.5 align-top break-words whitespace-pre-wrap";
@@ -1445,6 +1454,8 @@ export function LarkChangeTable({ change, creating }: { change: LarkChangePrevie
     </p>
   ) : null;
   if (phone) {
+    // 会话审批卡整体滚动，避免手指在长字段里滑动时被内层滚动区截住。讨论里的提案仍按字段限高。
+    const valueClass = cn("break-words whitespace-pre-wrap", scrollFields && "max-h-40 overflow-auto");
     return (
       <div className="overflow-hidden rounded-sm border border-border">
         <dl className="m-0 flex flex-col text-small" aria-label={lark.tableLabel} data-testid="lark-change-table" data-layout="stacked">
@@ -1454,14 +1465,14 @@ export function LarkChangeTable({ change, creating }: { change: LarkChangePrevie
               {creating ? null : (
                 <dd className="m-0 flex flex-col gap-0.5">
                   <span className="text-caption text-subtle-foreground">{lark.current}</span>
-                  <div className="max-h-40 overflow-auto break-words whitespace-pre-wrap text-muted-foreground">
+                  <div className={cn(valueClass, "text-muted-foreground")}>
                     {field.current === null || field.current === "" ? lark.empty : field.current}
                   </div>
                 </dd>
               )}
               <dd className="m-0 flex flex-col gap-0.5">
                 <span className="text-caption text-subtle-foreground">{lark.next}</span>
-                <div className="max-h-40 overflow-auto break-words whitespace-pre-wrap text-foreground">{nextValue(field)}</div>
+                <div className={cn(valueClass, "text-foreground")}>{nextValue(field)}</div>
               </dd>
             </div>
           ))}

@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
   sessionMembers: vi.fn(),
   getSettings: vi.fn(),
   listApprovals: vi.fn(),
+  decideApproval: vi.fn(),
   listChanges: vi.fn(),
   listFiles: vi.fn(),
   listProjects: vi.fn(),
@@ -346,6 +347,47 @@ describe("M1a 手机端会话页拆分与列表交互", () => {
     const inspectorBtn = detailRoot.querySelector<HTMLButtonElement>('[data-testid="mobile-session-inspector"]')!;
     act(() => inspectorBtn.click());
     expect(window.location.search).toContain("panel=changes");
+  });
+
+  it("长 Lark 审批卡与消息流分别滚动，下一张从头显示", async () => {
+    stubViewport(393, true);
+    const approvals = [1, 2].map((id) => ({
+      id: `ap-${id}`,
+      kind: "other",
+      status: "pending",
+      requestedAt: id,
+      request: {
+        toolCall: {
+          tool: "lark_record_update",
+          risk: "write",
+          larkChange: {
+            operation: "update",
+            fields: [{ name: "进展", current: null, next: "分批发布的检查记录\n".repeat(50) }],
+          },
+        },
+      },
+    }));
+    apiMocks.listApprovals.mockResolvedValue({ items: approvals });
+    const host = await mountSessionsRoute("/sessions/s-1", makeSession("s-1", "审批"));
+    const currentCard = () => host.querySelector<HTMLElement>('[data-testid="approval-card"]')!;
+    const first = currentCard();
+    expect(first.parentElement?.className).toContain("max-h-");
+    // 横屏已有长草稿时底栏还能滚动，卡片不会被压到零高。
+    expect(first.parentElement?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(first.className).toContain("min-h-28");
+    expect(first.classList.contains("overflow-y-auto")).toBe(true);
+    expect(first.querySelector('[data-testid="lark-change-row"] .overflow-auto')).toBeNull();
+    expect(first.querySelector('[data-testid="lark-change-row"]')?.textContent).toContain("分批发布");
+    first.scrollTop = 500;
+
+    // 等待写操作确认按钮解除防误触保护。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+    apiMocks.listApprovals.mockResolvedValue({ items: approvals.slice(1) });
+    await act(async () => first.querySelector<HTMLButtonElement>('[data-testid="approval-decline"]')!.click());
+    expect(apiMocks.decideApproval).toHaveBeenCalledWith("ap-1", "decline", "decline");
+    expect(currentCard().scrollTop).toBe(0);
   });
 
   it("电脑档保持双栏布局与原 SessionHeader 不变", async () => {

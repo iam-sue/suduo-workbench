@@ -907,11 +907,12 @@ export const api = {
   listSessionPins: (options: { signal?: AbortSignal } = {}) =>
     request<ListSessionPinsResponse>("/api/v1/session-pins", options.signal === undefined ? {} : { signal: options.signal }),
 
+  // 代理把空请求按 chunked 转发时，Fastify 会因缺少 Content-Type 返回 415。显式发送合法的空 JSON 对象。
   pinSessionListItem: (kind: SessionPinKind, targetId: string) =>
-    request<SessionPinDto>(`/api/v1/session-pins/${encodeURIComponent(kind)}/${encodeURIComponent(targetId)}`, { method: "PUT" }),
+    request<SessionPinDto>(`/api/v1/session-pins/${encodeURIComponent(kind)}/${encodeURIComponent(targetId)}`, { method: "PUT", body: {} }),
 
   unpinSessionListItem: (kind: SessionPinKind, targetId: string) =>
-    request(`/api/v1/session-pins/${encodeURIComponent(kind)}/${encodeURIComponent(targetId)}`, { method: "DELETE", expectedStatus: 204 }),
+    request(`/api/v1/session-pins/${encodeURIComponent(kind)}/${encodeURIComponent(targetId)}`, { method: "DELETE", body: {}, expectedStatus: 204 }),
 
   /** 会话列表的标记与备注（会话列表标记与备注卡片）：会话与需求组的卡住 / 搁置 / 已完成和备注；只存本机，以最后一次保存为准。 */
   listSessionMarks: (options: { signal?: AbortSignal } = {}) =>

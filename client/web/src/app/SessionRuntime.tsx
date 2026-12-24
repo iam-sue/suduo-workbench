@@ -2127,7 +2127,14 @@ export function SessionRuntime(props: {
         onConfirm={() => void confirmRestore()}
       />
       <div
-        className={cn("shrink-0", phone ? "border-t border-border bg-card px-3 pt-2" : "px-6 pb-4")}
+        className={cn(
+          "shrink-0",
+          phone ? "border-t border-border bg-card px-3 pt-2" : "px-6 pb-4",
+          // 给消息流留出可滑动的区域。输入框、提示和安全区按实际高度占位，剩下的高度交给审批卡。
+          // 横屏长草稿等极矮场景允许底栏整体滚动。输入候选浮层需要向上越过底栏边界。
+          pendingApprovals > 0 && emptyMemberInfo === null &&
+            "flex max-h-[80%] flex-col overflow-y-auto overscroll-y-contain has-[[role=listbox]]:overflow-visible",
+        )}
         style={phone ? { paddingBottom: "calc(var(--keyboard-inset, 0px) + var(--safe-bottom, 0px) + 8px)" } : undefined}
       >
         {emptyMemberInfo !== null ? null : (
