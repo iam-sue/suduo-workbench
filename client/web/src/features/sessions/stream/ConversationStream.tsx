@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useLayoutTier } from "../../../ui/layout-tier.js";
 import { buildTimelineRoundIndex, resolveSessionMessageSelection } from "../room-share-card.js";
+import { useAbsorbAfterCommit, useMomentumShift } from "./momentum-shift.js";
 import { TurnView, type TurnViewActions } from "./TurnView.js";
 import { StreamUserEntry, type NoticeCardTarget, type NoticeStreamContext } from "./NoticeMessage.js";
 import { DelegationCard, QueuedRow } from "./DelegationCard.js";
@@ -34,6 +35,20 @@ const NEAR_BOTTOM_PX = 96;
 const ROW_GAP_PX = 24;
 
 const estimateEntrySize = (entry: TimelineEntry | undefined): number => (entry?.kind === "turn" ? 240 : 72);
+
+/** 离底部这么近就算已经到底（取整误差、回弹）。 */
+const AT_BOTTOM_EPSILON_PX = 2;
+
+/**
+ * 滚动后还要不要跟着底部走。离底部不远就跟；但手指正往上拖时马上放开——否则离底部几十像素内
+ * 有新内容进来，会把人拽回底部。放开后要往下滚、或真正回到底部才重新跟。导出供测试。
+ */
+export function nextAtBottom(input: { following: boolean; distance: number; moved: number; touching: boolean }): boolean {
+  if (input.distance >= NEAR_BOTTOM_PX) return false;
+  if (input.distance <= AT_BOTTOM_EPSILON_PX) return true;
+  if (input.touching && input.moved < 0) return false;
+  return input.following || input.moved > 0;
+}
 
 export interface ReadingAnchor {
   id: string;
@@ -111,12 +126,13 @@ export function ConversationStream({
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const plainListRef = useRef<HTMLDivElement>(null);
+  const momentum = useMomentumShift(scrollRef);
   // 整段渲染、人往上翻着时正在看的那一条：补进更早的条目让列表切到虚拟列表的那一次，靠它留在原位。
   const readingAnchor = useRef<ReadingAnchor | null>(null);
   // 读到一半往上翻着时切换语言（别的标签页改的）：重建后回到原来的位置，不跳到底部（i18n/carry.ts）。
   const carriedScroll = useCarried<{ atBottom: boolean; top: number }>(scrollCarryKey);
   const atBottom = useRef(carriedScroll?.atBottom ?? true);
-  useCarrySource(scrollCarryKey, () => ({ atBottom: atBottom.current, top: scrollRef.current?.scrollTop ?? 0 }));
+  useCarrySource(scrollCarryKey, () => ({ atBottom: atBottom.current, top: (scrollRef.current?.scrollTop ?? 0) + momentum.shift.current }));
   useLayoutEffect(() => {
     if (carriedScroll === undefined || carriedScroll.atBottom || scrollRef.current === null) return;
     scrollRef.current.scrollTop = carriedScroll.top;
@@ -132,7 +148,8 @@ export function ConversationStream({
     return known === undefined ? estimateEntrySize(entry) : known + ROW_GAP_PX;
   };
 
-  const virtualizer = useVirtualizer({
+  const virtualizer = useVirtualizer<HTMLDivElement, Element>({
+    ...momentum.options,
     count: virtual ? timeline.length : 0,
     // 整段渲染期间不启用：切到虚拟列表时库从 initialOffset 起步，而不是拿着整段渲染时的滚动位置
     // （那个数对不上估算出来的高度，库会把它当成「在底部」一路跟到底）。
@@ -159,8 +176,22 @@ export function ConversationStream({
     },
   });
 
+  useAbsorbAfterCommit(virtualizer, momentum);
+  const measureRow = useCallback(
+    (node: Element | null) => {
+      momentum.measuring.current = true;
+      try {
+        virtualizer.measureElement(node);
+      } finally {
+        momentum.measuring.current = false;
+      }
+    },
+    [virtualizer, momentum.measuring],
+  );
+
   // 滚动区上一次量到的可见高度（见 onScroll：变矮的那一截不算人往上翻了）。
   const viewHeight = useRef(0);
+  const lastTop = useRef(0);
 
   const stickToBottom = useCallback(() => {
     const element = scrollRef.current;
@@ -237,7 +268,7 @@ export function ConversationStream({
       settle();
       return;
     }
-    if (statusDelta !== 0) element.scrollTop += statusDelta;
+    momentum.compensate(statusDelta);
   }, [timeline, virtual, historyLoading, historyFailed]);
   useEffect(() => () => window.cancelAnimationFrame(settleFrame.current), []);
 
@@ -262,7 +293,13 @@ export function ConversationStream({
     if (element === null) return;
     // 滚动区刚变矮、上面的观察者还没轮到贴回底部时（同一帧里滚动事件先到），少掉的那一截不算「人往上翻了」。
     const shrunk = Math.max(0, viewHeight.current - element.clientHeight);
-    atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight - shrunk < NEAR_BOTTOM_PX;
+    atBottom.current = nextAtBottom({
+      following: atBottom.current,
+      distance: element.scrollHeight - element.scrollTop - element.clientHeight - shrunk,
+      moved: element.scrollTop - lastTop.current,
+      touching: momentum.touching.current,
+    });
+    lastTop.current = element.scrollTop;
     // 虚拟列表里不用记（库自己按条目定位）；留着上一次的值，它那一条的初始尺寸还要用。
     if (!virtual) readingAnchor.current = atBottom.current ? null : findReadingAnchor(element, plainListRef.current, timeline);
     if (scrollActivity !== undefined) {
@@ -338,6 +375,7 @@ export function ConversationStream({
       );
       if (targetIndex === -1) return false;
       atBottom.current = false;
+      momentum.commit();
       if (virtual) virtualizer.scrollToIndex(targetIndex, { align: "center" });
       const attr = target.kind === "delegation" ? "data-delegation-id" : "data-review-id";
       const findElement = (): HTMLElement | null => {
@@ -365,7 +403,7 @@ export function ConversationStream({
       window.requestAnimationFrame(retry);
       return true;
     },
-    [timeline, virtual, virtualizer, flashCard],
+    [timeline, virtual, virtualizer, flashCard, momentum.commit],
   );
 
   const noticeContext = useMemo<NoticeStreamContext>(
@@ -500,7 +538,7 @@ export function ConversationStream({
           ) : null}
           {timeline.length === 0 && !historyLoading ? empty : null}
           {virtual ? (
-            <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+            <div className="relative w-full" style={{ height: Math.max(0, virtualizer.getTotalSize() - momentum.shift.current) }}>
               {virtualizer.getVirtualItems().map((item) => {
                 const entry = timeline[item.index];
                 if (entry === undefined) return null;
@@ -508,9 +546,9 @@ export function ConversationStream({
                   <div
                     key={item.key}
                     data-index={item.index}
-                    ref={virtualizer.measureElement}
+                    ref={measureRow}
                     className="absolute top-0 left-0 w-full pb-6"
-                    style={{ transform: `translateY(${item.start}px)` }}
+                    style={{ transform: `translateY(${item.start - momentum.shift.current}px)` }}
                   >
                     {renderEntry(entry)}
                   </div>
@@ -534,6 +572,7 @@ export function ConversationStream({
             className="absolute right-3 bottom-3 inline-flex min-h-10 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 text-small font-medium text-foreground shadow-2 outline-none active:bg-popover-hover focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => {
               atBottom.current = true;
+              momentum.commit();
               if (virtual && timeline.length > 0) virtualizer.scrollToIndex(timeline.length - 1, { align: "end" });
               stickToBottom();
               setShowPill(false);
@@ -550,6 +589,7 @@ export function ConversationStream({
           className="absolute bottom-3 left-1/2 inline-flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3 text-caption font-medium text-foreground shadow-2 outline-none hover:bg-popover-hover focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => {
             atBottom.current = true;
+            momentum.commit();
             if (virtual && timeline.length > 0) virtualizer.scrollToIndex(timeline.length - 1, { align: "end" });
             stickToBottom();
             setShowPill(false);
