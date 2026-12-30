@@ -75,7 +75,7 @@ function setup(
   credentials.save({
     baseUrl: BASE_URL,
     accessToken: "token-old",
-    expiresAt: "2026-12-20T00:00:00.000Z",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
     user: { id: ME, displayName: "阿明", loginName: "aming", createdAt: "2026-09-01T00:00:00.000Z" },
   });
   const requests: RecordedRequest[] = [];
@@ -434,7 +434,7 @@ describe("全站用户查询透传（GET /api/v2/users）", () => {
 
 describe("改密码与限频错误详情透传（POST /api/v2/auth/password）", () => {
   it("成功：保存新凭据、触发重连回调、返回与登录相同的形状，后续请求使用新令牌", async () => {
-    const newExpiresAt = "2026-12-30T00:00:00.000Z";
+    const newExpiresAt = new Date(Date.now() + 48 * 60 * 60_000).toISOString();
     const updatedUser = { id: ME, displayName: "阿明", loginName: "aming", createdAt: "2026-09-01T00:00:00.000Z" };
     const { context, requests, credentials, onRemoteConnectionChanged } = setup((req) => {
       if (req.method === "POST" && req.pathname === "/v2/auth/password") {

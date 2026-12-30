@@ -2,6 +2,35 @@
 
 [中文](CHANGELOG.zh-CN.md)
 
+## 0.20.1 — 2026-12-30
+
+A fix release that only changes the client: long sessions no longer jump while you scroll on an iPhone, long approval cards scroll, and the model list follows a Claude Code update; tasks in rooms can also read project memory. With desktop app 0.20.0, click **Update** in the app; there is nothing to reinstall.
+
+### Changed
+
+- **Tasks in rooms get project memory (read-only)**: when **Use memory in this project's sessions** is on, a shared agent you @ in a room starts with the project memory index and can read entries in full when it needs them. It can't save or delete any. People in the room can see what it reads out. Turn that setting off if you don't want this.
+- **More project memory at the start of a session, shared out better**: the limit goes from 50 entries / 4,000 characters to 60 entries / 6,000 characters. Ways of working, facts about you and references come first, and project facts use the rest. Memories of finished requirements are no longer included at the start, but can still be listed, searched and read. The **Memory** tab shows how many entries were included, and whether each one was.
+- The GitHub account was renamed, so the repository is now [`iam-sue/suduo-workbench`](https://github.com/iam-sue/suduo-workbench); in-app updates, help links and documents point there. GitHub redirects the old address, so 0.20.0 still gets updates.
+
+### Fixed
+
+- Scrolling a long session on an iPhone no longer makes the view jump somewhere else, and when you drag up near the bottom, new content no longer pulls you back down.
+- Very long approval cards now scroll, so the buttons are no longer pushed off the screen.
+- Pinning or unpinning a session over remote access no longer fails.
+- The model list no longer stays out of date after Claude Code is updated: it is fetched again after an update, and each time you open a session's model menu.
+
+### Upgrading
+
+- The server doesn't need upgrading: only the client changed (the server's version number moves to 0.20.1 too; apart from the download address on the invitation page, its code is the same as 0.20.0).
+- Desktop app 0.20.0: click **Update** in the app; it downloads the update and restarts the local service.
+- Desktop apps 0.19.0 and earlier won't tell you about this release: download the installer from the [Releases page](https://github.com/iam-sue/suduo-workbench/releases/latest) and install it once. Your data is kept.
+- Client run from source: `git fetch --tags && git checkout v0.20.1`, `pnpm install`, then `pnpm start`. There are no new local database migrations.
+
+### Known limitations
+
+- The iPhone scrolling fix is covered by automated tests; there was no further walkthrough on a real iPhone before this release.
+- The other known limitations of 0.20.0 still apply.
+
 ## 0.20.0 — 2026-12-14
 
 The desktop app now supports **hot updates**: from here on, most updates install in the app in a few seconds without a new installer. Projects can **invite members** (in-app invitations or an invite link), and the server adds **login / registration rate limiting** and **password changes**. There is a new **In progress** board with alerts when sessions finish, images and files open in a **file viewer** you can swipe through, composers take **voice input**, and every agent can **check for and install updates**; large sessions open much faster. The repository moved to `wukong988/suduo-workbench`: **desktop apps 0.19.0 and earlier won't be told about this release — download and install it once from the Releases page.** Upgrade both the server and the clients, starting with the server (new server database migrations `026` and `027`; deployments behind a reverse proxy need one new setting — see Upgrading).
